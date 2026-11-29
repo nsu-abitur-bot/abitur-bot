@@ -18,6 +18,7 @@ from api.auth.dependencies import get_current_admin, require_admin
 from api.auth.router import router as auth_router
 from api.routes.abbrev import router as abbrev_router
 from api.routes.admission_score import router as admission_score_router
+from api.routes.answer_accuracy import router as answer_accuracy_router
 from api.routes.branding import router as branding_router
 from api.routes.content_proposal import router as content_proposal_router
 from api.routes.evals import router as evals_router
@@ -208,6 +209,11 @@ app.include_router(
 )
 app.include_router(
     evals_router,
+    prefix="/api/v1",
+    dependencies=[Depends(require_admin)],
+)
+app.include_router(
+    answer_accuracy_router,
     prefix="/api/v1",
     dependencies=[Depends(require_admin)],
 )
