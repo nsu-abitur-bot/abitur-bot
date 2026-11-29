@@ -20,7 +20,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
-from typing import Generator, Optional, TypeVar
+from typing import TYPE_CHECKING, Generator, Optional, TypeVar
+
+if TYPE_CHECKING:
+    from rag.program_comparison import ComparisonEvidence
 
 LIGHTRAG_LOGGER_NAME = "lightrag"
 RAG_INTERNAL_LOG_LIMIT = 120
@@ -71,6 +74,7 @@ class RetrievalResult:
     trace: list[str] = field(default_factory=list)
     answer: str | None = None
     generation_question: str | None = None
+    comparison: "ComparisonEvidence | None" = None
 
 
 _active_trace: ContextVar[Optional[LightragTrace]] = ContextVar(

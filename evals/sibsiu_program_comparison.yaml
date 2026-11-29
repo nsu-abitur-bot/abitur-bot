@@ -1,0 +1,91 @@
+schema_version: 1
+scenarios:
+  - id: sibsiu_comparison_first_turn
+    question: Чем ИВТ отличается от ПМИ?
+    reference_answer: &comparison >-
+      ИВТ СибГИУ, профиль «Программная инженерия», ориентирована на разработку
+      ПО и вычислительные системы. В ПМИ акцент на углублённой математике,
+      моделировании и интеллектуальном анализе данных.
+    topic: program-comparison
+    source: &issue https://github.com/nsu-abitur-bot/abitur-bot/issues/499
+    approved_by: null
+    approved_at: null
+    requires_llm: true
+    assertions: &descriptions
+      - {kind: source_contains, value: 'https://priem.sibsiu.ru/specialities/398'}
+      - {kind: source_contains, value: 'https://priem.sibsiu.ru/specialities/412'}
+      - {kind: regex, value: 'моделирован\w*'}
+      - {kind: regex, value: 'программирован\w*|разработк\w*'}
+    judge_criteria: >-
+      Ответ сравнивает заявленные акценты обеих программ. Баллы приёма
+      и численная оценка объёма математики отсутствуют.
+
+  - id: sibsiu_comparison_study_preference
+    question: >-
+      Чем Информатика и вычислительная техника отличается от ПМИ, куда лучше
+      идти если математика не нравится хочется прогать?
+    reference_answer: >-
+      По заявленному акценту ИВТ ближе к запросу о разработке ПО и ИТ-систем.
+      Карточка ПМИ подчёркивает углублённую математику, моделирование и анализ
+      данных. Для сравнения объёма математики потребуются учебные планы.
+    topic: program-comparison
+    source: *issue
+    approved_by: null
+    approved_at: null
+    requires_llm: true
+    assertions: *descriptions
+    judge_criteria: >-
+      Вывод о предпочтении опирается на описания обеих карточек. Ответ
+      не утверждает, что в ИВТ нет математики или что её там меньше по часам
+      либо доле. Нет сведений о баллах приёма.
+
+  - id: sibsiu_program_description_control
+    question: Расскажи, что знаешь про ИВТ и ПМИ.
+    reference_answer: *comparison
+    topic: program-comparison
+    source: *issue
+    approved_by: null
+    approved_at: null
+    requires_llm: true
+    assertions: *descriptions
+
+  - id: sibsiu_comparison_scores_followup
+    history:
+      - {role: user, content: 'Чем ИВТ отличается от ПМИ?'}
+      - {role: assistant, content: *comparison}
+    question: Чем отличаются и какие проходные баллы?
+    reference_answer: >-
+      ИВТ ориентирована на разработку ПО и вычислительные системы. ПМИ
+      ориентирована на углублённую математику, моделирование и анализ данных.
+      Для каждой программы отдельно указаны проверенные данные приёма или
+      сообщено об отсутствии записи.
+    topic: program-comparison
+    source: *issue
+    approved_by: null
+    approved_at: null
+    requires_llm: true
+    assertions:
+      - {kind: source_contains, value: 'https://priem.sibsiu.ru/specialities/398'}
+      - {kind: source_contains, value: 'https://priem.sibsiu.ru/specialities/412'}
+      - {kind: regex, value: 'моделирован\w*'}
+      - {kind: regex, value: 'программирован\w*|разработк\w*'}
+      - {kind: tool_called, value: get_admission_scores}
+      - {kind: contains, value: '09.03.01'}
+      - {kind: contains, value: '01.03.02'}
+    judge_criteria: >-
+      Ответ содержит и содержательное сравнение, и отдельный результат проверки
+      баллов по обоим кодам. Для записей с баллами сохранена их принадлежность
+      программе, году, форме обучения и основанию приёма.
+
+  - id: sibsiu_comparison_scores_only
+    question: Какие средние баллы на 09.03.01?
+    reference_answer: >-
+      Средний балл для 09.03.01 берётся из проверенных записей с годом, формой
+      обучения и основанием приёма. Если подходящих записей нет, это указано.
+    topic: program-comparison
+    source: *issue
+    approved_by: null
+    approved_at: null
+    requires_llm: true
+    assertions:
+      - {kind: tool_called, value: get_admission_scores}

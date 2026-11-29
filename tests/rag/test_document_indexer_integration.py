@@ -9,6 +9,9 @@ from api.services.document_indexer import index_document
 from db.postgres.models import Document
 from db.postgres.services.document import DocumentService
 from rag.graph_memory import GraphMemory
+from tests.postgres.conftest import test_engine
+
+postgres_engine = test_engine
 
 
 class FakeOpenAIEmbedding:
@@ -624,5 +627,257 @@ async def test_program_exam_cards_named_like_exam_subjects(real_lightrag_env):
         )
         assert "Обществознание (мин. балл 45)" in followup.context
         assert [s["url"] for s in followup.sources] == [base_url + "ped_ru"]
+    finally:
+        await memory.cleanup(graph_id)
+
+
+@pytest.mark.parametrize(
+    ("question", "initial", "accepted", "missing", "mixed", "via_bot"),
+    [
+        ("Чем ИВТ отличается от ПМИ?", ("398", "412"), (), False, False, False),
+        (
+            "Чем Информатика и вычислительная техника отличается от ПМИ, "
+            "куда лучше идти если математика не нравится хочется прогать?",
+            ("398",),
+            ("398",),
+            False,
+            False,
+            True,
+        ),
+        ("Расскажи про ИВТ и ПМИ", ("398", "412"), ("398", "412"), False, False, False),
+        ("Чем ИВТ отличается от ПМИ?", ("398",), (), True, False, False),
+        (
+            "Чем отличаются и какие проходные баллы?",
+            ("398",),
+            ("398",),
+            False,
+            True,
+            False,
+        ),
+        ("Чем ИВТ отличается от ПМИ?", (), (), True, False, True),
+        ("Какие средние баллы на 09.03.01?", (), (), False, False, False),
+    ],
+    ids=["empty-grade", "one-side", "control", "missing", "mixed", "no-cards", "scores"],
+)
+async def test_program_description_comparison(
+    real_lightrag_env,
+    monkeypatch,
+    postgres_engine,
+    question,
+    initial,
+    accepted,
+    missing,
+    mixed,
+    via_bot,
+):
+    from fakeredis.aioredis import FakeRedis
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from abbrev.expander import AbbrevExpander
+    from db.postgres.models import StudyForm
+    from db.postgres.services.admission_score import AdmissionScoreService, ScoreRow
+    from db.postgres.services.faculty import FacultyService
+    from db.redis.client import RedisClient
+    from faq import matcher
+    from llm.base import LLMResult
+    from pipeline import llm_client
+    from pipeline.tools import admission_scores
+    from rag import crag, retriever
+
+    maker = async_sessionmaker(postgres_engine, expire_on_commit=False)
+    programs = {
+        "09.03.01": "Информатика и вычислительная техника",
+        "01.03.02": "Прикладная математика и информатика",
+    }
+    faculty = "Институт информационных технологий"
+    async with maker() as db_session:
+        await FacultyService(db_session).upsert_from_seed(
+            [
+                {
+                    "name": faculty,
+                    "programs": [
+                        {"code": code, "name": name, "level": "bachelor"}
+                        for code, name in programs.items()
+                    ],
+                }
+            ]
+        )
+        stats = await AdmissionScoreService(db_session).upsert_from_rows(
+            [
+                ScoreRow(
+                    faculty,
+                    name,
+                    code,
+                    2024,
+                    "budget",
+                    score,
+                    score + 20,
+                    study_form=StudyForm.full_time,
+                )
+                for (code, name), score in zip(programs.items(), (211, 222), strict=True)
+            ]
+        )
+        assert stats["created"] == 2
+        await db_session.commit()
+    for module in (gm, crag, matcher, admission_scores):
+        monkeypatch.setattr(module, "AsyncSessionLocal", maker)
+    monkeypatch.setenv("UNIVERSITY_PROFILE", "custom")
+    monkeypatch.setenv("UNIVERSITY_SHORT_NAME", "СибГИУ")
+
+    memory, _ = real_lightrag_env
+    graph_id = retriever.DEFAULT_GRAPH_ID
+    base = "https://priem.sibsiu.ru/specialities/"
+    descriptions = {
+        "398": "Обучающиеся изучают разработку ПО, архитектуру компьютеров и сети.",
+        "412": "Программа даёт углублённую математику, моделирование и анализ данных.",
+    }
+    titles = {
+        "398": "09.03.01 Информатика и вычислительная техника — Программная инженерия",
+        "412": (
+            "01.03.02 Прикладная математика и информатика — Математическое моделирование"
+        ),
+    }
+    indexed = ("398",) if missing else ("398", "412")
+    if not initial and missing:
+        indexed = ()
+    for doc in indexed:
+        assert await memory.save(
+            graph_id,
+            f"# {titles[doc]}\n\n{descriptions[doc]}\n\n"
+            "## Экзамены для поступающих\nЕГЭ по математике, минимальный балл 40.",
+            file_paths_str=base + doc,
+            source_id=f"card-{doc}",
+        )
+
+    async def raw_retrieval(rag, query, mode):
+        docs = initial
+        if "отлича" not in query.lower() and "расскажи" not in query.lower():
+            docs = (
+                tuple(doc for doc in indexed if titles[doc].split()[0] in query)
+                or initial
+            )
+        chunks = []
+        for doc in docs:
+            status = await rag.doc_status.get_by_id(f"card-{doc}")
+            for chunk in await rag.text_chunks.get_by_ids(status["chunks_list"]):
+                chunks.append({"content": chunk["content"], "file_path": base + doc})
+        print("LightRAG", [(c["file_path"], c["content"]) for c in chunks])
+        return chunks
+
+    real_crag = gm.run_crag
+
+    async def record_crag(*args, **kwargs):
+        kept, hint = await real_crag(*args, **kwargs)
+        print("CRAG", [(c.source_url, c.content) for c in kept])
+        return kept, hint
+
+    class Provider:
+        async def generate(self, messages, profile):
+            text = str(messages[-1].content)
+            relevant = any(
+                "Фрагмент:\n" in text and descriptions[doc] in text for doc in accepted
+            )
+            if "Фрагмент:\n" not in text:
+                return "Чем различается содержание программ?"
+            return '{"score": 1, "relevant": true}' if relevant else '{"score": 0}'
+
+        async def generate_with_usage(self, messages, profile):
+            return await self.generate_with_tools(messages, [], None, profile=profile)
+
+        async def generate_with_tools(
+            self, messages, tools, tool_executor, profile=None, **kwargs
+        ):
+            context = str(messages[0].content)
+            facts = [fact for fact in descriptions.values() if fact in context]
+            print("Генерация", facts, [tool.name for tool in tools])
+            if len(facts) < 2 and any(t.name == "get_admission_scores" for t in tools):
+                result = await tool_executor("get_admission_scores", {"metric": "both"})
+                return LLMResult(text=str(result))
+            return LLMResult(text=" ".join(facts) or "Описания программ не найдены.")
+
+    execute_tool = llm_client.default_tool_executor
+
+    async def scores(name, args):
+        print("SQL", name, args)
+        return await execute_tool(name, args)
+
+    async def config():
+        return crag.CragConfig(enabled=True)
+
+    logs = []
+    original_log = llm_client._Ctx.log
+
+    def log(ctx, message_type, content, **metadata):
+        if message_type == "rag_response":
+            logs.append(content)
+            for line in content.splitlines():
+                if line.startswith("program_comparison"):
+                    print(line)
+        original_log(ctx, message_type, content, **metadata)
+
+    expander = AbbrevExpander()
+    expander.load_items(
+        [{"short": "ИВТ", "full": "Информатика и вычислительная техника"}]
+    )
+    redis_client = RedisClient()
+    redis_client.client = FakeRedis(decode_responses=True)
+
+    async def redis():
+        return redis_client
+
+    monkeypatch.setattr(retriever, "get_graph_memory", lambda: memory)
+    monkeypatch.setattr(
+        llm_client, "query_graph_with_crag", retriever.query_graph_with_crag
+    )
+    monkeypatch.setattr(llm_client, "get_faq_matcher", matcher.FAQMatcher)
+    monkeypatch.setattr(memory, "_retrieve_raw_chunks", raw_retrieval)
+    monkeypatch.setattr(gm, "run_crag", record_crag)
+    monkeypatch.setattr(gm, "load_crag_config", config)
+    monkeypatch.setattr(crag, "get_llm_provider", Provider)
+    monkeypatch.setattr(llm_client, "load_crag_config", config)
+    monkeypatch.setattr(llm_client, "get_abbrev_expander", lambda: expander)
+    monkeypatch.setattr(llm_client, "get_llm_provider", Provider)
+    monkeypatch.setattr(llm_client, "get_redis_client", redis)
+    monkeypatch.setattr(llm_client, "default_tool_executor", scores)
+    monkeypatch.setattr(llm_client, "_spawn_bg", lambda coro: coro.close())
+    monkeypatch.setattr(llm_client._Ctx, "log", log)
+
+    prior = [{"role": "user", "content": "Чем ИВТ отличается от ПМИ?"}] if mixed else []
+    streamed = []
+
+    async def stream(text: str) -> None:
+        streamed.append(text)
+
+    try:
+        answer = await llm_client.ask_local_llm(
+            question,
+            "comparison",
+            prior_history=None if via_bot else prior,
+            stream_callback=stream if via_bot else None,
+        )
+        if via_bot:
+            assert streamed == [answer.text]
+        print("Ответ", answer.text, [source["url"] for source in answer.sources])
+        if question.startswith("Какие средние"):
+            assert answer.trace.tools_called == ["get_admission_scores"]
+            assert "231" in answer.text
+            assert "242" not in answer.text
+            return
+        for doc in indexed:
+            assert descriptions[doc] in answer.text
+        assert {source["url"] for source in answer.sources} == {
+            base + doc for doc in indexed
+        }
+        if missing:
+            assert "ПМИ" in answer.text
+        if mixed:
+            assert "211" in answer.text
+            assert "222" in answer.text
+            assert answer.trace.tools_called == ["get_admission_scores"] * 2
+        else:
+            assert answer.trace.tools_called == []
+            assert "балл" not in answer.text.lower()
+        if question.startswith("Чем") and initial:
+            assert any("before_grade" in log and "after_grade" in log for log in logs)
     finally:
         await memory.cleanup(graph_id)

@@ -1,6 +1,7 @@
 from typing import Literal
 
 from rag.graph_memory import RetrievalError, get_graph_memory
+from rag.program_comparison import ProgramComparison
 from rag.program_exams import can_query_program_exams
 from rag.trace import RetrievalResult
 
@@ -46,6 +47,7 @@ async def query_graph_with_crag(
     mode: Literal["local", "global", "hybrid", "naive", "mix", "bypass"] = "hybrid",
     conversation_history: str | None = None,
     search_query: str | None = None,
+    comparison: ProgramComparison | None = None,
 ) -> RetrievalResult:
     """CRAG-вариант ретрива: фильтрует чанки до генерации финального ответа."""
     graph_memory = get_graph_memory()
@@ -55,4 +57,5 @@ async def query_graph_with_crag(
         mode=mode,
         conversation_history=conversation_history,
         search_query=search_query,
+        comparison=comparison,
     )

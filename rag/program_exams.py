@@ -193,18 +193,18 @@ def _heading(line: str) -> str:
     return line.strip().strip("#* ").strip()
 
 
-def _name_key(text: str) -> str:
+def program_name_key(text: str) -> str:
     return " ".join(re.findall(r"\w+", normalize_name(text).replace("ё", "е")))
 
 
 def _mentioned(name: str, question_key: str) -> bool:
-    key = _name_key(name)
+    key = program_name_key(name)
     return bool(key) and f" {key} " in question_key
 
 
 def _is_explicit_subject_named_target(name: str, question: str) -> bool:
     """Отличает явно названную программу/профиль от перечисления предметов ЕГЭ."""
-    key = _name_key(name)
+    key = program_name_key(name)
     if not key:
         return False
     cleaned = re.sub(r"^\[from\s+[^\]]*\]\s*", "", question.strip(), flags=re.I)
@@ -322,7 +322,7 @@ def _select_cards(
     codes = set(_CODE.findall(question))
     requested_level = detect_level(question)
     explicit_profile = bool(_PROFILE_REQUEST.search(question))
-    question_key = f" {_name_key(question)} "
+    question_key = f" {program_name_key(question)} "
     candidates: list[tuple[int, ProgramCard]] = []
     recognized = None
     rejected = []
@@ -332,9 +332,13 @@ def _select_cards(
             continue
         profile_match = _mentioned(card.profile, question_key)
         name_match = _mentioned(card.name, question_key)
-        if profile_match and _name_key(card.profile) in _EXAM_SUBJECT_NAMES:
+        if profile_match and program_name_key(card.profile) in _EXAM_SUBJECT_NAMES:
             profile_match = _is_explicit_subject_named_target(card.profile, question)
-        if not codes and name_match and _name_key(card.name) in _EXAM_SUBJECT_NAMES:
+        if (
+            not codes
+            and name_match
+            and program_name_key(card.name) in _EXAM_SUBJECT_NAMES
+        ):
             name_match = _is_explicit_subject_named_target(card.name, question)
         if not codes and not (profile_match or name_match):
             rejected.append((card.doc_id, "name_mismatch"))
@@ -346,9 +350,9 @@ def _select_cards(
         if requested_level and card.level and card.level != requested_level:
             rejected.append((card.doc_id, "level_mismatch"))
             continue
-        score = len(_name_key(card.name)) if name_match and not codes else 0
+        score = len(program_name_key(card.name)) if name_match and not codes else 0
         if profile_match:
-            score += len(_name_key(card.profile))
+            score += len(program_name_key(card.profile))
         candidates.append((score, card))
 
     best = max((score for score, _ in candidates), default=0)
@@ -501,7 +505,9 @@ async def _get_indexed_exams(
 
 def _requirements(exams: IndexedExams) -> tuple[str, ...]:
     return tuple(
-        sorted(_name_key(exams.render(chunks)) for chunks in exams.passages().values())
+        sorted(
+            program_name_key(exams.render(chunks)) for chunks in exams.passages().values()
+        )
     )
 
 
@@ -567,7 +573,7 @@ async def retrieve_program_exams(
         selected = [
             card
             for card in pending
-            if _name_key(reply) == _name_key(card.profile or card.name)
+            if program_name_key(reply) == program_name_key(card.profile or card.name)
         ]
         if not selected:
             return None

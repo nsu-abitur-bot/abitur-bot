@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "cases": {
+    "sibsiu_comparison_first_turn": {"passed": true},
+    "sibsiu_comparison_study_preference": {"passed": true},
+    "sibsiu_program_description_control": {"passed": true},
+    "sibsiu_comparison_scores_followup": {"passed": true},
+    "sibsiu_comparison_scores_only": {"passed": true}
+  }
+}
