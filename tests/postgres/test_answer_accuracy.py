@@ -115,7 +115,9 @@ async def test_accuracy_months_use_local_completion_and_comparable_runs(accuracy
                 (dataset, now + timedelta(days=35), None),
             ]
         ]
-        session.add_all([old, october, november_zero, other_version, failed])
+        session.add_all(
+            [old, october_early, october, november_zero, other_version, failed]
+        )
         await session.commit()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
