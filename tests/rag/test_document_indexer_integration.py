@@ -819,7 +819,7 @@ async def test_program_description_comparison(
     expander.load_items(
         [{"short": "ИВТ", "full": "Информатика и вычислительная техника"}]
     )
-    redis_client = RedisClient()
+    redis_client = RedisClient.__new__(RedisClient)
     redis_client.client = FakeRedis(decode_responses=True)
 
     async def redis():
