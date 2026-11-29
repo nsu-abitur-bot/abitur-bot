@@ -803,3 +803,36 @@ class MiniAppTurn(Base):
             "ix_mini_app_turn_conversation_order", "conversation_id", "started_at", "id"
         ),
     )
+
+
+class AnswerAccuracyRun(Base):
+    __tablename__ = "answer_accuracy_run"
+    __table_args__ = (
+        Index(
+            "uq_answer_accuracy_run_active",
+            text("(1)"),
+            unique=True,
+            postgresql_where=text("finished_at IS NULL"),
+        ),
+        Index("ix_answer_accuracy_run_history", "started_at", "id"),
+        Index(
+            "ix_answer_accuracy_run_series",
+            "dataset_sha256",
+            "finished_at",
+            postgresql_where=text("passed IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid7())
+    )
+    dataset_sha256: Mapped[str] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    deadline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    passed: Mapped[int | None] = mapped_column(Integer)
+    total: Mapped[int | None] = mapped_column(Integer)
+    report: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    error: Mapped[str | None] = mapped_column(String(80))
