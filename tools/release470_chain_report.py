@@ -29,7 +29,10 @@ def delivery(rows: list[dict], case: str, expected: str) -> dict:
     if (
         len(finalized) != 1
         or len(answers) != 1
-        or not accepted
+        # These control FAQ answers are short plain text. Verify the actual
+        # Telegram payload, not merely the pipeline hash copied into events.
+        or len(accepted) != 1
+        or accepted[0].get("formatted_sha256") != expected
         or finalized[0]["parts"] != len(accepted)
         or not answers[0].get("faq_matched")
         or any(

@@ -61,6 +61,7 @@ def evidence():
                     start + 1,
                     flow_id=case,
                     answer_sha256=expected[case],
+                    formatted_sha256=expected[case],
                     parts=1,
                 ),
                 row(
@@ -77,6 +78,14 @@ def evidence():
 
 
 class ChainReportTests(unittest.TestCase):
+    def test_correct_pipeline_with_wrong_telegram_payload_cannot_pass(self):
+        api, bot, expected = evidence()
+        for row in bot:
+            if row["event"] == "delivery_accepted":
+                row["formatted_sha256"] = digest("different delivered text")
+        with self.assertRaises(ValueError):
+            summarize(api, bot, expected)
+
     def test_bounds_and_stale_api_cache_are_explicit_not_acceptance(self):
         api, bot, expected = evidence()
         result = summarize(api, bot, expected)
