@@ -115,7 +115,9 @@ def main() -> None:
                 raise IndexingLimit("Invalid evidence run label")
             # This public manifest is copied from the PR, never from credential files.
             manifest = json.loads(
-                Path(f"/reports/followup-{args.evidence_plan}-20261203.json").read_text()
+                Path(f"/reports/followup-{args.evidence_plan}-20261203.json").read_text(
+                    encoding="utf-8"
+                )
             )
             selected = manifest["case_plan"]
             answers = manifest["expected_answers"]

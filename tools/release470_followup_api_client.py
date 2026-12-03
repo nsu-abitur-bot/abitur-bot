@@ -25,7 +25,7 @@ OWNED = Path("/reports/followup-owned-faq-20261203.json")
 
 def login(client: httpx.Client, path: Path) -> str:
     # This file is authorized only as input to the native API login operation.
-    credentials = json.loads(path.read_text())
+    credentials = json.loads(path.read_text(encoding="utf-8"))
     if not all(
         isinstance(credentials.get(key), str) and credentials[key]
         for key in ("username", "password")
@@ -72,7 +72,7 @@ def operate(
             "cleaned": False,
         }
     else:
-        state = json.loads(owned.read_text())
+        state = json.loads(owned.read_text(encoding="utf-8"))
         if state["cleaned"] or state.get("pending"):
             raise RuntimeError("Record already cleaned or prior write is unconfirmed")
         if operation == "update" and state.get("version") != 1:
@@ -139,7 +139,7 @@ def main() -> None:
         parser.error("The isolated scenario must be explicitly authorized")
     logging.disable(logging.CRITICAL)
     try:
-        plan = json.loads(PLAN.read_text())
+        plan = json.loads(PLAN.read_text(encoding="utf-8"))
         with httpx.Client(
             base_url=args.api, timeout=30, follow_redirects=False, trust_env=False
         ) as client:

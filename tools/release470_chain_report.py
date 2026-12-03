@@ -156,7 +156,11 @@ def summarize(api: list[dict], bot: list[dict], expected: dict[str, str]) -> dic
 def read_events(path: Path) -> list[dict]:
     if path.suffix != ".jsonl" or path.is_symlink() or path.stat().st_size > 5_000_000:
         raise ValueError("Expected a small exported evidence JSONL")
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
 def main() -> None:
@@ -171,7 +175,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.plan.suffix != ".json" or args.plan.is_symlink():
         parser.error("Expected the public scenario manifest")
-    plan = json.loads(args.plan.read_text())
+    plan = json.loads(args.plan.read_text(encoding="utf-8"))
     print(
         json.dumps(
             summarize(
