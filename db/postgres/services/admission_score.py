@@ -123,7 +123,7 @@ def _fuzzy_words_match(words: Sequence[str], name: str) -> bool:
     )
 
 
-def _acronyms(name: str) -> set[str]:
+def program_acronyms(name: str) -> set[str]:
     """Аббревиатуры названия: «ПИиКН» и «ПИКН» для «Программная инженерия и
     компьютерные науки». Считаются для полного названия и для каждой его
     части «Поле. Профиль» — абитуриенты сокращают именно профиль."""
@@ -189,7 +189,7 @@ def match_programs(programs: Sequence[Program], query: str) -> list[Program]:
 
     compact = re.sub(r"[^a-zа-я0-9]", "", target)
     if " " not in target and len(compact) >= 3:
-        found = [p for p in programs if compact in _acronyms(p.name)]
+        found = [p for p in programs if compact in program_acronyms(p.name)]
         if found:
             return found
 

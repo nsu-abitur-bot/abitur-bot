@@ -55,6 +55,11 @@ from pipeline.tools.admission_scores import (
     normalize_score_arguments,
 )
 from rag.crag import load_crag_config
+from rag.program_comparison import (
+    ComparisonEvidence,
+    ProgramComparison,
+    parse_program_comparison,
+)
 from rag.retriever import (
     RetrievalError,
     can_query_program_exams,
@@ -383,6 +388,7 @@ class _RagResult:
     failed: bool = False
     answer: str | None = None
     generation_question: str | None = None
+    comparison: ComparisonEvidence | None = None
 
 
 class _ProgramQuestion(TypedDict, total=False):
@@ -488,6 +494,7 @@ async def _retrieve_context(
     expanded_message: str,
     history_text: str,
     ctx: _Ctx,
+    comparison: ProgramComparison | None = None,
 ) -> _RagResult:
     """Ищет контекст в базе знаний.
 
@@ -511,7 +518,11 @@ async def _retrieve_context(
             history_present=bool(history_text),
         )
 
-        if use_crag:
+        if comparison is not None:
+            retrieval = await query_graph_with_crag(
+                expanded_message, search_query=rag_query, comparison=comparison
+            )
+        elif use_crag:
             logger.info(f"[{session_id}] CRAG enabled — using corrective RAG.")
             retrieval = await query_graph_with_crag(
                 expanded_message,
@@ -564,6 +575,7 @@ async def _retrieve_context(
             sources=sources,
             answer=retrieval.answer,
             generation_question=retrieval.generation_question,
+            comparison=retrieval.comparison,
         )
     except Exception as e:
         # RetrievalError — штатный сигнал сбоя из rag/, остальное — неожиданная
@@ -647,14 +659,22 @@ async def _run_tool_loop(
     stream_callback: Optional[StreamCallback] = None,
     tool_executor: Optional[ToolExecutor] = None,
     score_scope_callback: Callable[[dict], None] | None = None,
+    *,
+    description_only: bool = False,
 ) -> tuple[str, LLMUsage, str]:
     """Генерация ответа с доступом к инструментам. Возвращает текст, расход, провайдера.
 
     Со стримингом отдаём накопленный текст в транспорт по мере генерации; сбой
     колбэка не должен ломать сам ответ.
     """
+    if description_only:
+        provider = get_llm_provider()
+        result = await provider.generate_with_usage(messages, profile=LLMProfiles.CHAT)
+        return result.text, result.usage, provider.__class__.__name__
+
     tool_executor = tool_executor or default_tool_executor
     score_guard = ScoreGuard.from_messages(messages)
+    tools = [_university_scores_tool(), CONTENT_PROPOSAL_TOOL, EDUCATION_PROGRAMS_TOOL]
     if score_guard is not None and score_guard.clarify:
         clarify = SEATS_CLARIFY if score_guard.requests_seats else SCORES_CLARIFY
         return clarify, LLMUsage(), "none"
@@ -731,11 +751,7 @@ async def _run_tool_loop(
         # понадобиться целиком заменить, включая уверенное «данных нет».
         result = await provider.generate_with_tools(
             messages,
-            tools=[
-                _university_scores_tool(),
-                CONTENT_PROPOSAL_TOOL,
-                EDUCATION_PROGRAMS_TOOL,
-            ],
+            tools=tools,
             tool_executor=checked_executor,
             profile=LLMProfiles.CHAT,
         )
@@ -768,11 +784,7 @@ async def _run_tool_loop(
     if stream_callback is None:
         result = await provider.generate_with_tools(
             messages,
-            tools=[
-                _university_scores_tool(),
-                CONTENT_PROPOSAL_TOOL,
-                EDUCATION_PROGRAMS_TOOL,
-            ],
+            tools=tools,
             tool_executor=tool_executor,
             profile=LLMProfiles.CHAT,
         )
@@ -795,7 +807,7 @@ async def _run_tool_loop(
 
     result = await provider.generate_with_tools(
         messages,
-        tools=[_university_scores_tool(), CONTENT_PROPOSAL_TOOL, EDUCATION_PROGRAMS_TOOL],
+        tools=tools,
         tool_executor=tool_executor,
         profile=LLMProfiles.CHAT,
         on_delta=on_delta,
@@ -948,6 +960,75 @@ async def _answer_without_kb(
     return processed.text, processed.sources
 
 
+async def _comparison_scores(
+    evidence: ComparisonEvidence, question: str, ctx: _Ctx
+) -> str:
+    if not all(evidence.codes):
+        return SCORES_CLARIFY
+    codes = list(dict.fromkeys(evidence.codes))
+    subject = " и ".join(codes)
+    scoped_question = f"{question.rstrip('?')} по направлениям {subject}"
+    guard = ScoreGuard.from_messages([HumanMessage(content=scoped_question)])
+    if guard is None or guard.clarify:
+        return SCORES_CLARIFY
+
+    answers = []
+    program_ids = set()
+    program_names = {}
+    verified = False
+    for code in codes:
+        arguments = {**guard.filters, "program": code}
+        try:
+            scores = await ctx.execute_tool(SCORES_TOOL, arguments)
+        except Exception:
+            logger.exception("[%s] Admission scores query failed", ctx.session_id)
+            scores = SCORES_UNAVAILABLE
+        if isinstance(scores, AdmissionScoresResult) and scores.status in ("ok", "empty"):
+            verified = True
+            program_ids.update(scores.program_ids)
+            program_names.update(scores.scope.get("_program_names", {}))
+            answers.append(f"{code}\n{scores}")
+        else:
+            answers.append(f"{code}\n{SCORES_UNAVAILABLE}")
+    if verified:
+        ctx.remember_score_scope(
+            guard.history_scope(
+                {
+                    "_program_ids": sorted(program_ids),
+                    "_program_names": program_names,
+                }
+            )
+        )
+    return "\n\n".join(answers)
+
+
+async def _generate_comparison(
+    rag: _RagResult,
+    comparison: ProgramComparison,
+    ctx: _Ctx,
+) -> tuple[str, LLMUsage, str]:
+    evidence = rag.comparison
+    assert evidence is not None
+    content, usage, provider = "", LLMUsage(), "rag"
+    if evidence.descriptions:
+        messages = _build_messages(rag.context, [], comparison.question)
+        content, usage, provider = await _run_tool_loop(
+            messages, ctx.session_id, description_only=True
+        )
+        if not content.strip() or _is_no_answer_text(content):
+            content = "\n\n".join(
+                f"{escape(label)}\n{escape(description)}"
+                for label, description in evidence.descriptions
+            )
+    if evidence.missing:
+        missing = ", ".join(escape(label) for label in evidence.missing)
+        content = f"{content}\n\nНе удалось подтвердить описание: {missing}.".strip()
+    if comparison.score_question:
+        scores = await _comparison_scores(evidence, comparison.score_question, ctx)
+        content = f"{content}\n\n{scores}"
+    return content, usage, provider
+
+
 @timed("answer_total")
 async def _generate_answer(
     rag: _RagResult,
@@ -955,9 +1036,13 @@ async def _generate_answer(
     question: str,
     ctx: _Ctx,
     stream_callback: Optional[StreamCallback] = None,
+    comparison: ProgramComparison | None = None,
 ) -> tuple[str, list[dict]]:
     """Промпт, генерация, постобработка. При сбое модели — текст-заглушка."""
     if rag.failed:
+        if comparison is not None and comparison.score_question is None:
+            ctx.failed = True
+            return RAG_UNAVAILABLE_ANSWER, []
         return await _answer_without_kb(history_entries, question, ctx)
     if rag.answer is not None:
         ctx.log(
@@ -972,20 +1057,30 @@ async def _generate_answer(
     session_id = ctx.session_id
     try:
         logger.info(f"[{session_id}] Preparing prompt to LLM provider.")
-        messages = _build_messages(
-            rag.context,
-            history_entries,
-            rag.generation_question or question,
-        )
-
         await ctx.emit_status(STATUS_GENERATING)
-        content, llm_usage, provider_name = await _run_tool_loop(
-            messages,
-            session_id,
-            stream_callback,
-            tool_executor=ctx.execute_tool,
-            score_scope_callback=ctx.remember_score_scope,
-        )
+        if comparison is not None and rag.comparison is not None:
+            content, llm_usage, provider_name = await _generate_comparison(
+                rag, comparison, ctx
+            )
+            if stream_callback is not None:
+                try:
+                    await stream_callback(content)
+                except Exception as exc:
+                    logger.warning("[%s] stream_callback error: %s", session_id, exc)
+        else:
+            messages = _build_messages(
+                rag.context,
+                history_entries,
+                rag.generation_question or question,
+            )
+
+            content, llm_usage, provider_name = await _run_tool_loop(
+                messages,
+                session_id,
+                stream_callback,
+                tool_executor=ctx.execute_tool,
+                score_scope_callback=ctx.remember_score_scope,
+            )
 
         score_query = ctx.score_query or {}
         seat_answer = (
@@ -1124,6 +1219,15 @@ async def ask_local_llm(
         else:
             previous = (prior_history or [])[-(HISTORY_LIMIT - 1) :]
             history_entries = [*previous, current]
+        previous_question = next(
+            (
+                entry["content"]
+                for entry in reversed(previous)
+                if entry.get("role") == "user"
+            ),
+            "",
+        )
+        comparison = parse_program_comparison(expanded_message, previous_question)
         if seat_question:
             rag = _RagResult(context=RAG_CONTEXT_NOT_FOUND)
         else:
@@ -1146,7 +1250,12 @@ async def ask_local_llm(
                 )
 
             history_text = _build_history_text(history_entries)
-            rag = await _retrieve_context(expanded_message, history_text, ctx)
+            if comparison is None:
+                rag = await _retrieve_context(expanded_message, history_text, ctx)
+            else:
+                rag = await _retrieve_context(
+                    comparison.question, history_text, ctx, comparison=comparison
+                )
 
         content, answer_sources = await _generate_answer(
             rag,
@@ -1154,6 +1263,7 @@ async def ask_local_llm(
             expanded_message,
             ctx,
             stream_callback,
+            comparison,
         )
         # Вопрос остался без содержательного ответа — в очередь редактору (#258):
         # тип no_answer агрегируется MessageLogService.get_question_groups,

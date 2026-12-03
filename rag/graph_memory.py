@@ -34,6 +34,7 @@ from llm.providers.gigachat import GigaChatEmbedding
 from llm.providers.openai_graph_adapters import OpenAIEmbedding, OpenAILLM
 from rag import pg_storage
 from rag.crag import CragChunk, load_crag_config, run_crag
+from rag.program_comparison import ProgramComparison, retrieve_program_comparison
 from rag.program_exams import (
     ProgramCard,
     can_query_program_exams,
@@ -876,6 +877,14 @@ class GraphMemory:
         if not can_query_program_exams(question, conversation_history):
             return None
 
+        cards = await self._load_program_cards(rag, graph_id)
+        return await retrieve_program_exams(
+            rag, question, cards, trace, max_sources, conversation_history
+        )
+
+    async def _load_program_cards(
+        self, rag: LightRAG, graph_id: str
+    ) -> list[ProgramCard]:
         catalog = {}
         current_by_url = {}
         try:
@@ -911,9 +920,7 @@ class GraphMemory:
             card = read_program_card(doc_id, url, title, document.content_summary or "")
             if card is not None:
                 cards.append(card)
-        return await retrieve_program_exams(
-            rag, question, cards, trace, max_sources, conversation_history
-        )
+        return cards
 
     async def query_with_crag(
         self,
@@ -923,6 +930,7 @@ class GraphMemory:
         max_sources: int = 3,
         conversation_history: str | None = None,
         search_query: str | None = None,
+        comparison: ProgramComparison | None = None,
     ) -> RetrievalResult:
         """CRAG-вариант ретрива: фильтрует чанки до генерации ответа.
 
@@ -977,33 +985,63 @@ class GraphMemory:
 
                     async def _retrieve_fn(refined: str) -> list:
                         more = await self._retrieve_raw_chunks(rag, refined, mode)
-                        return _to_crag_chunks(more)
+                        refined_chunks = _to_crag_chunks(more)
+                        if comparison is not None:
+                            note_chunks("before_grade_refined", refined_chunks)
+                        return refined_chunks
 
-                    try:
-                        kept, hint = await run_crag(
-                            question,
-                            candidates,
-                            retrieve_fn=_retrieve_fn,
-                            config=config,
-                            conversation_history=history or None,
-                        )
-                    except TypeError:
-                        kept, hint = await run_crag(
-                            question,
-                            candidates,
-                            retrieve_fn=_retrieve_fn,
-                            config=config,
+                    def note_chunks(phase: str, chunks: list[CragChunk]) -> None:
+                        trace.note(
+                            f"program_comparison {phase}="
+                            + _json_for_log(
+                                [
+                                    (c.index, c.source_url, _clip_for_log(c.content, 110))
+                                    for c in chunks
+                                ],
+                                limit=3200,
+                            )
                         )
 
-                    logger.info(
-                        "CRAG retrieval result: graph_id=%s candidates=%d kept=%d "
-                        "faculty=%s level=%s",
-                        graph_id,
-                        len(candidates),
-                        len(kept),
-                        hint.faculty.name if hint.faculty else None,
-                        hint.level,
-                    )
+                    if comparison is not None:
+                        note_chunks("before_grade", candidates)
+                    if comparison is None or config.enabled:
+                        try:
+                            kept, hint = await run_crag(
+                                question,
+                                candidates,
+                                retrieve_fn=_retrieve_fn,
+                                config=config,
+                                conversation_history=history or None,
+                            )
+                        except TypeError:
+                            kept, hint = await run_crag(
+                                question,
+                                candidates,
+                                retrieve_fn=_retrieve_fn,
+                                config=config,
+                            )
+
+                        logger.info(
+                            "CRAG retrieval result: graph_id=%s candidates=%d kept=%d "
+                            "faculty=%s level=%s",
+                            graph_id,
+                            len(candidates),
+                            len(kept),
+                            hint.faculty.name if hint.faculty else None,
+                            hint.level,
+                        )
+
+                    else:
+                        kept = candidates
+
+                    if comparison is not None:
+                        note_chunks("after_grade", kept)
+                        cards = await self._load_program_cards(rag, graph_id)
+                        result = await retrieve_program_comparison(
+                            rag, comparison, cards, kept, trace
+                        )
+                        if result is not None:
+                            return result
 
                     if not kept:
                         return RetrievalResult(
