@@ -13,6 +13,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -24,6 +25,7 @@ REPORTS = Path("/reports")
 OWNED = REPORTS / "faq-live-records-20261204.json"
 RESULT = REPORTS / "faq-live-result-20261204.json"
 PLAN = REPORTS / "pilot-plan-approved-2026-11-21.json"
+RUN_ID = "20261204"
 V1 = "EVAL470 synthetic answer v1"
 V2 = "EVAL470 synthetic answer v2"
 
@@ -41,6 +43,37 @@ def load(name: str, filename: str):
 
 def now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def validate_answer(event: str, fields: dict, expected: dict, payloads: dict) -> None:
+    case = fields.get("case_id")
+    if event == "pipeline_returned" and (
+        not fields.get("faq_matched") or fields.get("answer_sha256") != expected[case]
+    ):
+        raise RuntimeError("Pipeline did not return the expected FAQ version")
+    if (
+        event == "delivery_accepted"
+        and fields.get("formatted_sha256") not in payloads[case]
+    ):
+        raise RuntimeError("Telegram accepted a different answer body")
+    if event == "answer_finalized" and (
+        fields.get("parts") != 1 or fields.get("answer_sha256") != expected[case]
+    ):
+        raise RuntimeError("Expected one complete control-answer message")
+
+
+def observe_telegram_calls(function, result: dict, save):
+    async def called(bot, method, *args, **kwargs):
+        value = await function(bot, method, *args, **kwargs)
+        if type(method).__name__ == "GetUpdates":
+            result["successful_polling_cycles"] = (
+                result.get("successful_polling_cycles", 0) + 1
+            )
+            result["last_poll_completed_at_utc"] = now()
+            save()
+        return value
+
+    return called
 
 
 def http_operation(operation: str) -> dict:
@@ -119,7 +152,7 @@ def http_operation(operation: str) -> dict:
 async def network(operation: str, credentials: dict) -> dict:
     def execute():
         result = subprocess.run(
-            [sys.executable, __file__, "--http", operation],
+            [sys.executable, __file__, "--http", operation, "--run-id", RUN_ID],
             input=json.dumps(credentials),
             capture_output=True,
             text=True,
@@ -154,8 +187,13 @@ async def listen(plan: dict, ledger, result: dict, save) -> None:
         key: hashlib.sha256(value.encode()).hexdigest()
         for key, value in (("faq-1", V1), ("faq-2", V2))
     }
+    footer = getattr(core.BotReply, "_with_feedback_footer", lambda text: text)
+    payloads = {
+        key: {expected[key], hashlib.sha256(footer(value).encode()).hexdigest()}
+        for key, value in (("faq-1", V1), ("faq-2", V2))
+    }
     events = observers.Evidence(
-        REPORTS / "live-20261204-bot.jsonl", "bot", case_plan, expected, "live-20261204"
+        REPORTS / f"live-{RUN_ID}-bot.jsonl", "bot", case_plan, expected, f"live-{RUN_ID}"
     )
     recipient = json.loads(Path("/run/eval470/recipient.json").read_text())["chat_id"]
     if type(recipient) is not int or recipient <= 0:
@@ -165,6 +203,15 @@ async def listen(plan: dict, ledger, result: dict, save) -> None:
 
     def record(event, **fields):
         original_record(event, **fields)
+        # Publish only this already-filtered observer's events. Avoid a later
+        # privileged read of the private journal to export our own evidence.
+        result.setdefault("events", []).append(
+            {"event": event, "at_utc": now(), **fields}
+        )
+        validate_answer(event, fields, expected, payloads)
+        if event == "question_received":
+            result["received_questions"] = result.get("received_questions", 0) + 1
+            save()
         if event == "answer_finalized":
             completed[fields["case_id"]].set()
             result.setdefault("delivered", []).append(
@@ -230,16 +277,6 @@ async def listen(plan: dict, ledger, result: dict, save) -> None:
             polling_original = observers.observe_polling(
                 Dispatcher.start_polling, events, get_faq_matcher
             )
-            native_updates = Bot.get_updates
-
-            async def get_updates(bot, *args, **kwargs):
-                updates = await native_updates(bot, *args, **kwargs)
-                result["successful_polling_cycles"] = (
-                    result.get("successful_polling_cycles", 0) + 1
-                )
-                result["last_poll_completed_at_utc"] = now()
-                save()
-                return updates
 
             async def native_polling(dispatcher, *bots, **kwargs):
                 result["bot_username"] = (await bots[0].get_me()).username
@@ -251,7 +288,7 @@ async def listen(plan: dict, ledger, result: dict, save) -> None:
                 for target, name, value in (
                     (core, "ask_local_llm", observed),
                     (Dispatcher, "start_polling", native_polling),
-                    (Bot, "get_updates", get_updates),
+                    (Bot, "__call__", observe_telegram_calls(Bot.__call__, result, save)),
                     (
                         Dispatcher,
                         "feed_update",
@@ -338,10 +375,18 @@ async def listen(plan: dict, ledger, result: dict, save) -> None:
 
 
 def main() -> None:
+    global RUN_ID, OWNED, RESULT
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--http", choices=("update", "cleanup"))
-    parser.add_argument("--phase", choices=("prepare", "listen", "cleanup"))
+    parser.add_argument("--run-id", default="20261204")
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--http", choices=("update", "cleanup"))
+    operation.add_argument("--phase", choices=("prepare", "listen", "cleanup"))
     args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9-]{1,40}", args.run_id):
+        parser.error("Expected a short unique public run label")
+    RUN_ID = args.run_id
+    OWNED = REPORTS / f"faq-live-records-{RUN_ID}.json"
+    RESULT = REPORTS / f"faq-live-result-{RUN_ID}.json"
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     logging.disable(logging.CRITICAL)
     try:
@@ -383,6 +428,10 @@ def main() -> None:
                     )
                 if queued or (args.phase == "prepare" and exists):
                     raise RuntimeError("Import queue or control FAQ is not clean")
+                if args.phase == "cleanup" and json.loads(OWNED.read_text()).get(
+                    "network_pending"
+                ):
+                    raise RuntimeError("Reconcile the unknown API write before cleanup")
                 return await helper.operate(
                     "create" if args.phase == "prepare" else "cleanup",
                     manifest_path=OWNED,
@@ -390,7 +439,7 @@ def main() -> None:
                 )
 
             value = asyncio.run(preparation())
-            path = REPORTS / f"faq-live-{args.phase}-20261204.json"
+            path = REPORTS / f"faq-live-{args.phase}-{RUN_ID}.json"
             with path.open("x") as output:
                 json.dump(value, output)
             print(json.dumps(value))

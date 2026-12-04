@@ -1,5 +1,7 @@
 """HTTP write uncertainty and scope contracts without an app or live network."""
 
+import asyncio
+import contextlib
 import io
 import json
 import tempfile
@@ -11,6 +13,76 @@ from tools import release470_live_run as live
 
 
 class LiveClientTests(unittest.TestCase):
+    def test_only_exact_faq_body_with_optional_native_footer_is_accepted(self):
+        expected = {"faq-1": "pipeline-hash"}
+        payloads = {"faq-1": {"plain-hash", "native-footer-hash"}}
+        for payload in payloads["faq-1"]:
+            live.validate_answer(
+                "delivery_accepted",
+                {"case_id": "faq-1", "formatted_sha256": payload},
+                expected,
+                payloads,
+            )
+        with self.assertRaises(RuntimeError):
+            live.validate_answer(
+                "delivery_accepted",
+                {"case_id": "faq-1", "formatted_sha256": "unrelated-body"},
+                expected,
+                payloads,
+            )
+        with self.assertRaises(RuntimeError):
+            live.validate_answer(
+                "pipeline_returned",
+                {
+                    "case_id": "faq-1",
+                    "answer_sha256": "pipeline-hash",
+                    "faq_matched": False,
+                },
+                expected,
+                payloads,
+            )
+        with self.assertRaises(RuntimeError):
+            live.validate_answer(
+                "answer_finalized",
+                {"case_id": "faq-1", "answer_sha256": "pipeline-hash", "parts": 0},
+                expected,
+                payloads,
+            )
+
+    def test_no_implicit_live_run_without_an_explicit_operation(self):
+        with (
+            patch.object(live.sys, "argv", ["live_run"]),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit) as failure:
+                live.main()
+        self.assertEqual(failure.exception.code, 2)
+
+    def test_only_successful_native_get_updates_is_counted(self):
+        async def run():
+            calls = []
+            result = {}
+            value = []
+
+            async def native(bot, method):
+                if getattr(method, "fail", False):
+                    raise RuntimeError("network failure")
+                return value
+
+            observed = live.observe_telegram_calls(
+                native, result, lambda: calls.append(1)
+            )
+            update = type("GetUpdates", (), {})()
+            self.assertIs(await observed(None, update), value)
+            await observed(None, object())
+            update.fail = True
+            with self.assertRaises(RuntimeError):
+                await observed(None, update)
+            self.assertEqual(result["successful_polling_cycles"], 1)
+            self.assertEqual(calls, [1])
+
+        asyncio.run(run())
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
