@@ -1,0 +1,10 @@
+{
+    "schema":  1,
+    "scenario":  "recovery",
+    "case_plan":  {
+                      "rag-1":  "757fb49a820d8d546d30a3dcf38dec8ace6d38b38f76626765b78519fa718efe"
+                  },
+    "expected_answers":  {
+
+                         }
+}

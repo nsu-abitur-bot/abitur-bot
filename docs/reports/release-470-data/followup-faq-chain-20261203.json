@@ -1,0 +1,20 @@
+{
+    "schema":  1,
+    "scenario":  "faq-chain",
+    "case_plan":  {
+                      "faq-1":  "77d68ebca50bb9b0bb84620dc1b186ba05963d5219779d2eed540e48754e7a91",
+                      "faq-2":  "6996b079d8ef71d22bb0752ee070b8a8731c619cbcaf1c793d35a9bbbf4f0937"
+                  },
+    "expected_answers":  {
+                             "faq-1":  "2b72bed0d0072c27135acf8b70aaa2babeeb40ad56cda93dd8a9ed6a7dff4158",
+                             "faq-2":  "8a2fb4f09c332fe5b09201db645dac86dc0bf9ab9f3351792dd04fd5170379db"
+                         },
+    "fixture":  {
+                    "question":  "EVAL470-7d86f895-1cde-4795-aedf-db47b855b674: контрольный FAQ до правки",
+                    "aliases":  [
+                                    "EVAL470-7d86f895-1cde-4795-aedf-db47b855b674: контрольный FAQ после правки"
+                                ],
+                    "answer_v1":  "EVAL470 followup v1 2026-12-03",
+                    "answer_v2":  "EVAL470 followup v2 2026-12-03"
+                }
+}

@@ -1,0 +1,2 @@
+{"started": true, "target": "api"}
+{"target": "api", "seconds": 43.405, "returncode": 0, "stop_reason": null, "peak_process": {"VmHWM_kib": 338632, "VmRSS_kib": 338632, "VmSwap_kib": 0}, "minimum_host_available_mib": 1138.5, "child": {"import_complete": true, "VmRSS_kib": 337980, "VmHWM_kib": 337980, "VmSwap_kib": 0, "heavy_modules_loaded": {"torch": false, "transformers": false, "lightrag": true, "numpy": true, "scipy": false, "sklearn": false}}, "provider_calls": 0, "scope": "import only, not a ready service or full request"}
