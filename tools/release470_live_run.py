@@ -357,7 +357,7 @@ def main() -> None:
                 return load(name, "release470_owner_guard_20261204.py")
             return original_loader(name, filename)
 
-        continuation.load_file = reviewed_loader
+        setattr(continuation, "load_file", reviewed_loader)
         ledger = continuation.connect_fix(plan, probe=args.phase != "listen")
         if args.phase in ("prepare", "cleanup"):
             helper = load("live470_faq", "release470_faq_api.py")
