@@ -55,7 +55,11 @@ from pipeline.tools.admission_scores import (
     normalize_score_arguments,
 )
 from rag.crag import load_crag_config
-from rag.dialog_context import prior_search_history, prior_user_questions
+from rag.dialog_context import (
+    answers_clarification,
+    prior_search_history,
+    prior_user_questions,
+)
 from rag.retriever import (
     RetrievalError,
     can_query_program_exams,
@@ -641,14 +645,23 @@ def _build_messages(
     previous = [
         str(message.content) for message in messages[:-1] if message.type == "human"
     ]
-    prior = prior_user_questions(question, previous)
+    clarification = messages[-2] if len(messages) > 2 else None
+    assistant = (
+        str(clarification.content)
+        if clarification is not None and clarification.type == "ai"
+        else ""
+    )
+    prior = prior_user_questions(question, previous, assistant=assistant)
     if _OWN_RESULTS_REFERENCE.search(question):
         results = next(
             (text for text in reversed(previous) if _OWN_RESULTS.search(text)), None
         )
         if results is not None and results not in prior:
             prior.append(results)
-    return [messages[0], *(HumanMessage(content=text) for text in prior), messages[-1]]
+    related: list[BaseMessage] = [HumanMessage(content=text) for text in prior]
+    if prior and clarification is not None and answers_clarification(question, assistant):
+        related.append(clarification)
+    return [messages[0], *related, messages[-1]]
 
 
 def _university_scores_tool() -> ToolSpec:

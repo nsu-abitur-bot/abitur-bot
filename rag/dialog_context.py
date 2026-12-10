@@ -10,6 +10,7 @@ _BASIS = (
     r"(?:\s+(?:основ\w*|отделен\w*|мест\w*|обучени\w*))?"
 )
 _YEAR = r"(?:(?:в|за|на)\s+)?20\d{2}(?:\s+год\w*)?"
+_LEVEL = r"(?:магистратур\w*|бакалавриат\w*|специалитет\w*|СПО)"
 _DOCUMENTS = (
     r"(?:какие\s+(?:(?:там|ещ[её])\s+)?документы(?:\s+(?:там\s+)?нужны)?"
     r"|какие\s+документы\s+(?:надо|нужно)\s+подать)"
@@ -23,18 +24,36 @@ _FOLLOW_UP = re.compile(
     re.I,
 )
 _OVERRIDES = tuple(
-    re.compile(rf"(?<!\w){pattern}(?!\w)", re.I) for pattern in (_BASIS, _YEAR)
+    re.compile(rf"(?<!\w){pattern}(?!\w)", re.I) for pattern in (_BASIS, _YEAR, _LEVEL)
 )
+_SHORT_TOPIC = re.compile(
+    r"(?:а|и)\s+(?:общежити\w*|документ\w*|срок\w*|стоимост\w*)", re.I
+)
+_LEVEL_REPLY = re.compile(rf"(?:а\s+)?(?:в|на)?\s*{_LEVEL}", re.I)
+
+
+def answers_clarification(question: str, assistant: str) -> bool:
+    """Keep the question being answered, without treating it as factual evidence."""
+    text = _SPEAKER.sub("", question.strip()).strip(" ?!.,")
+    return "?" in assistant and bool(
+        _SHORT_TOPIC.fullmatch(text) or _LEVEL_REPLY.fullmatch(text)
+    )
 
 
 def _follow_up(question: str) -> bool:
     text = _SPEAKER.sub("", question.strip()).strip(" ?!.,")
-    return _FOLLOW_UP.fullmatch(text) is not None
+    return bool(
+        _FOLLOW_UP.fullmatch(text)
+        or _SHORT_TOPIC.fullmatch(text)
+        or _LEVEL_REPLY.fullmatch(text)
+    )
 
 
-def prior_user_questions(question: str, previous: Sequence[str]) -> list[str]:
+def prior_user_questions(
+    question: str, previous: Sequence[str], *, assistant: str = ""
+) -> list[str]:
     """Select the latest topic and its follow-ups for an elliptical question."""
-    if not _follow_up(question):
+    if not _follow_up(question) and not answers_clarification(question, assistant):
         return []
 
     updates = {pattern for pattern in _OVERRIDES if pattern.search(question)}
@@ -57,8 +76,8 @@ def prior_user_questions(question: str, previous: Sequence[str]) -> list[str]:
 def prior_search_history(question: str, history: str | None) -> str | None:
     """Read the user turns from the retriever's role-tagged history format."""
     parts = _ROLE.split(history or "")
-    previous = [
-        text.strip() for role, text in zip(parts[1::2], parts[2::2]) if role == "user"
-    ]
-    prior = prior_user_questions(question, previous)
+    turns = list(zip(parts[1::2], parts[2::2]))
+    previous = [text.strip() for role, text in turns if role == "user"]
+    assistant = turns[-1][1] if turns and turns[-1][0] == "assistant" else ""
+    prior = prior_user_questions(question, previous, assistant=assistant)
     return "\n".join(f"user: {turn}" for turn in prior) or None
