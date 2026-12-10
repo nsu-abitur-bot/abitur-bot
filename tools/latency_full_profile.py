@@ -163,7 +163,7 @@ async def load_reference_matchers() -> None:
     from faq.matcher import get_faq_matcher
 
     async with AsyncSessionLocal() as session:
-        entries = await FaqDbService(session).get_all()
+        entries = await FaqDbService(session).get_all(confirmed_only=True)
         get_faq_matcher().load_items(
             [
                 {"question": e.question, "aliases": e.aliases, "answer": e.answer}

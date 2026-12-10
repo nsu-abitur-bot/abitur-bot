@@ -20,7 +20,7 @@ async def _load_faq_and_abbrev() -> None:
 
     async with AsyncSessionLocal() as session:
         try:
-            faq_entries = await FaqDbService(session).get_all()
+            faq_entries = await FaqDbService(session).get_all(confirmed_only=True)
             get_faq_matcher().load_items(
                 [
                     {"question": e.question, "aliases": e.aliases, "answer": e.answer}
