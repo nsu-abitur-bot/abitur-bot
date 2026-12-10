@@ -1,0 +1,87 @@
+{
+    "observed_at_utc":  "2026-12-03T13:01:01.6376780Z",
+    "main_base":  "5bab7f774a5776910a8d97ceb6155785b1e678c1",
+    "prepared_backend_commit":  "7eb7b179d71ecc008ec96678132ba344a178112e",
+    "operator_overlay_label":  "1d479843bf367fb647a0c9d6c7e10d384e973780",
+    "version_label_does_not_prove_all_installed_code":  true,
+    "mem_available_mib":  866.4,
+    "start_threshold_mib":  1000,
+    "source_status_empty":  true,
+    "target_status_empty":  true,
+    "budget":  {
+                   "totals":  {
+                                  "input":  73496,
+                                  "output":  1870,
+                                  "embedding":  1380,
+                                  "micro_cny":  161952,
+                                  "micro_rub":  44477
+                              },
+                   "cases":  {
+                                 "rag-1":  {
+                                               "input":  15321,
+                                               "output":  391,
+                                               "embedding":  112,
+                                               "micro_cny":  33770,
+                                               "micro_rub":  3611,
+                                               "generations":  16
+                                           },
+                                 "rag-2":  {
+                                               "input":  21852,
+                                               "output":  573,
+                                               "embedding":  196,
+                                               "micro_cny":  48288,
+                                               "micro_rub":  6319,
+                                               "generations":  30
+                                           },
+                                 "setup":  {
+                                               "input":  0,
+                                               "output":  0,
+                                               "embedding":  282,
+                                               "micro_cny":  0,
+                                               "micro_rub":  9087,
+                                               "generations":  0
+                                           },
+                                 "faq-1":  {
+                                               "input":  338,
+                                               "output":  26,
+                                               "embedding":  47,
+                                               "micro_cny":  884,
+                                               "micro_rub":  1515,
+                                               "generations":  2
+                                           },
+                                 "faq-2":  {
+                                               "input":  169,
+                                               "output":  13,
+                                               "embedding":  47,
+                                               "micro_cny":  442,
+                                               "micro_rub":  1515,
+                                               "generations":  1
+                                           },
+                                 "tools-1":  {
+                                                 "input":  15822,
+                                                 "output":  412,
+                                                 "embedding":  274,
+                                                 "micro_cny":  34940,
+                                                 "micro_rub":  8831,
+                                                 "generations":  16
+                                             },
+                                 "tools-2":  {
+                                                 "input":  19994,
+                                                 "output":  455,
+                                                 "embedding":  422,
+                                                 "micro_cny":  43628,
+                                                 "micro_rub":  13599,
+                                                 "generations":  16
+                                             }
+                             },
+                   "attempts_started":  105,
+                   "attempts_finished":  105,
+                   "pending_or_uncertain":  [
+
+                                            ],
+                   "halted":  false
+               },
+    "followup_provider_calls":  0,
+    "followup_start_attempts":  0,
+    "followup_server_mutations":  0
+}

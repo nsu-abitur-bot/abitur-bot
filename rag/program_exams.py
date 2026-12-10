@@ -45,6 +45,50 @@ _EXAM_SUBJECT_NAMES = {
     "иностранный язык",
     "английский язык",
 }
+_OPEN_QUOTES = "«„\"'“‘"
+_CLOSE_QUOTES = "»“”\"'’"
+_PROGRAM_OR_PROFILE_CUE = re.compile(
+    r"(?:"
+    r"\bнаправлени\w*(?:\s+(?:подготовки|обучения|бакалавриат\w*|специалитет\w*|магистратур\w*|спо))?|"
+    r"\bпрограмм\w*(?:\s+(?:подготовки|обучения|бакалавриат\w*|специалитет\w*|магистратур\w*|спо))?|"
+    r"\bспециальност\w*(?:\s+(?:подготовки|обучения))?|"
+    r"\bпрофил\w*(?:\s+(?:подготовки|обучения))?|"
+    r"\bспециализаци\w*|"
+    r"\bнаправленност\w*"
+    r")\s*[:—–-]*\s*$",
+    re.I,
+)
+_CLAUSE_BREAK = re.compile(
+    r"[.?!;\n]|,\s*(?:если|когда|что|где|а|но|хотя)\b|\b(?:если|когда)\b", re.I
+)
+_SUBJECT_LIST_CUE = re.compile(
+    r"\b(?:сдаю|сдаешь|сдаете|сдает|сдаем|сдадут|сдавал\w*|сдал[аио]?|"
+    r"буд\w*\s+сдавать|выбрал\w*|выбира\w*|имею\w*|набрал\w*|получил\w*|у\s+меня)\b|"
+    r"\b(?:егэ|экзамен\w*|испытан\w*|балл\w*|предмет\w*)\s*(?:по|из|за|:|—|–|-)|"
+    r"\b(?:с|по)\s+предмет(?:ом|ами)\b",
+    re.I,
+)
+_SUBJECT_NAME_ALTERNATIVES = "|".join(
+    r"\s+".join(re.escape(word) for word in subject.split())
+    for subject in sorted(_EXAM_SUBJECT_NAMES, key=len, reverse=True)
+)
+_COORDINATED_SUBJECT_AFTER = re.compile(
+    rf"^\s*(?:и|или|,)\s*(?:{_SUBJECT_NAME_ALTERNATIVES})\b",
+    re.I,
+)
+_COORDINATED_SUBJECT_BEFORE = re.compile(
+    rf"\b(?:{_SUBJECT_NAME_ALTERNATIVES})\s*(?:и|или|,)\s*$",
+    re.I,
+)
+_DIRECT_PROGRAM_PREPOSITION = re.compile(
+    r"\b(?:нужн\w*|требу\w*|сдавать|поступ\w*|пода\w*|экзамен\w*|егэ)\s+(?:на|для)\s+$|"
+    r"\bдля\s+поступления\s+на\s+$",
+    re.I,
+)
+_HEADING_AFTER = re.compile(
+    r"^(?:\s*[:,—–-]|\s+(?:бакалавриат\w*|специалитет\w*|магистратур\w*|спо|какие|что)\b)",
+    re.I,
+)
 _HISTORY_ROLE = re.compile(r"(?m)^(user|assistant|system): ")
 _CLARIFY_PROFILE = "Уточните профиль, чтобы я назвал требования к ЕГЭ."
 _SUBJECT = re.compile(
@@ -52,13 +96,6 @@ _SUBJECT = re.compile(
     r"истори|обществознани|литератур|иностранн\w*\s+язык|английск\w*\s+язык",
     re.I,
 )
-_SUBJECT_FOLLOW_UP = re.compile(
-    rf"(?:а\s+)?(?:(?:нуж(?:ен|на|но|ны)\s+(?:ли\s+)?)|(?:нужно\s+ли\s+сдавать\s+))?"
-    rf"(?:(?:профильн\w*|базов\w*)\s+)?(?:{_SUBJECT.pattern})\w*"
-    rf"(?:\s+(?:нуж(?:ен|на|но|ны)|обязател\w*|надо\s+сдавать))?",
-    re.I,
-)
-_PROGRAM_DETAILS = re.compile(r"\b(?:подробн\w*|расскаж\w*)\b.*\b(?:про|об?|по)\s+", re.I)
 _EXAM_GROUP = re.compile(
     r"^(?:обязательн|по выбору|(?:один|одна)\s+на выбор)|\b(?:по|на)\s+выбор\w*",
     re.I,
@@ -140,25 +177,6 @@ def _pending_exam_question(history: str | None) -> str | None:
     return None
 
 
-def _is_subject_follow_up(question: str) -> bool:
-    return _SUBJECT_FOLLOW_UP.fullmatch(question.strip(" ?!.,")) is not None
-
-
-def _subject_exam_anchor(question: str, history: str | None) -> str | None:
-    if not history or not _is_subject_follow_up(question):
-        return None
-
-    parts = _HISTORY_ROLE.split(history)
-    for role, message in reversed(list(zip(parts[1::2], parts[2::2]))):
-        previous = message.strip()
-        if role != "user" or not previous or _is_subject_follow_up(previous):
-            continue
-        if is_program_exam_question(previous) or _PROGRAM_DETAILS.search(previous):
-            return previous
-        break
-    return None
-
-
 def can_query_program_exams(question: str, history: str | None) -> bool:
     """Проверяет, нужен ли резолвер карточек, включая уточнение профиля."""
     return (
@@ -167,7 +185,6 @@ def can_query_program_exams(question: str, history: str | None) -> bool:
         and (
             is_program_exam_question(question)
             or _pending_exam_question(history) is not None
-            or _subject_exam_anchor(question, history) is not None
         )
     )
 
@@ -185,14 +202,71 @@ def _mentioned(name: str, question_key: str) -> bool:
     return bool(key) and f" {key} " in question_key
 
 
-def _inflected_name_mentioned(name: str, question_key: str) -> bool:
+def _is_explicit_subject_named_target(name: str, question: str) -> bool:
+    """Отличает явно названную программу/профиль от перечисления предметов ЕГЭ."""
     key = _name_key(name)
-    if len(key) < 6 or " " in key:
+    if not key:
         return False
-    endings = {"а": ("у", "е", "ы", "ой"), "я": ("ю", "е", "и", "ей")}
-    return any(
-        f" {key[:-1]}{ending} " in question_key for ending in endings.get(key[-1], ())
+    cleaned = re.sub(r"^\[from\s+[^\]]*\]\s*", "", question.strip(), flags=re.I)
+    lowered = cleaned.lower().replace("ё", "е")
+    term_re = re.compile(
+        r"(?<!\w)" + r"[\s\-–—]+".join(re.escape(w) for w in key.split()) + r"(?!\w)"
     )
+    for match in term_re.finditer(lowered):
+        before = lowered[: match.start()]
+        after = lowered[match.end() :]
+        before_tail = before.rstrip()
+        after_head = after.lstrip()
+        is_quoted = bool(
+            before_tail
+            and before_tail[-1] in _OPEN_QUOTES
+            and after_head
+            and after_head[0] in _CLOSE_QUOTES
+        )
+        before_plain = before.rstrip(f" \t\r\n{_OPEN_QUOTES}(")
+        after_plain = after.lstrip(f" \t\r\n{_CLOSE_QUOTES})")
+
+        has_program_cue = bool(_PROGRAM_OR_PROFILE_CUE.search(before_plain))
+        has_code_before = bool(
+            re.search(r"\b\d{2}\.\d{2}\.\d{2}\s*[:—–-]*\s*$", before_plain)
+        )
+
+        # Берём текущую клаузу, чтобы фраза «... если сдаю русский язык» не
+        # блокировала явно названную программу в начале того же вопроса.
+        breaks = list(_CLAUSE_BREAK.finditer(before_plain))
+        clause_start = breaks[-1].end() if breaks else 0
+        clause_before = before_plain[clause_start:]
+
+        subject_matches = list(_SUBJECT_LIST_CUE.finditer(clause_before))
+        if subject_matches:
+            tail_after_subject = clause_before[subject_matches[-1].end() :]
+            if not _PROGRAM_OR_PROFILE_CUE.search(tail_after_subject) and not re.search(
+                r"\b(?:на|для)\s+$", tail_after_subject
+            ):
+                continue
+
+        if re.search(r"\bсдавать\s+(?:[\w\s,]+?\s+(?:и|или)\s+)?$", before_plain):
+            continue
+
+        if (
+            not has_program_cue
+            and not is_quoted
+            and (
+                _COORDINATED_SUBJECT_AFTER.match(after_plain)
+                or _COORDINATED_SUBJECT_BEFORE.search(before_plain)
+            )
+        ):
+            continue
+
+        if (
+            has_program_cue
+            or has_code_before
+            or is_quoted
+            or _DIRECT_PROGRAM_PREPOSITION.search(before_plain)
+            or (before_plain.strip() == "" and bool(_HEADING_AFTER.match(after_plain)))
+        ):
+            return True
+    return False
 
 
 def read_program_card(
@@ -249,7 +323,7 @@ def _select_cards(
     requested_level = detect_level(question)
     explicit_profile = bool(_PROFILE_REQUEST.search(question))
     question_key = f" {_name_key(question)} "
-    candidates: list[tuple[tuple[bool, int], ProgramCard]] = []
+    candidates: list[tuple[int, ProgramCard]] = []
     recognized = None
     rejected = []
     for card in cards:
@@ -257,15 +331,11 @@ def _select_cards(
             rejected.append((card.doc_id, "code_mismatch"))
             continue
         profile_match = _mentioned(card.profile, question_key)
-        exact_name = _mentioned(card.name, question_key)
-        name_match = exact_name or _inflected_name_mentioned(card.name, question_key)
-        if not codes:
-            profile_key = _name_key(card.profile)
-            name_key = _name_key(card.name)
-            if profile_match and profile_key in _EXAM_SUBJECT_NAMES:
-                profile_match = False
-            if name_match and name_key in _EXAM_SUBJECT_NAMES:
-                name_match = False
+        name_match = _mentioned(card.name, question_key)
+        if profile_match and _name_key(card.profile) in _EXAM_SUBJECT_NAMES:
+            profile_match = _is_explicit_subject_named_target(card.profile, question)
+        if not codes and name_match and _name_key(card.name) in _EXAM_SUBJECT_NAMES:
+            name_match = _is_explicit_subject_named_target(card.name, question)
         if not codes and not (profile_match or name_match):
             rejected.append((card.doc_id, "name_mismatch"))
             continue
@@ -279,9 +349,9 @@ def _select_cards(
         score = len(_name_key(card.name)) if name_match and not codes else 0
         if profile_match:
             score += len(_name_key(card.profile))
-        candidates.append(((bool(codes or profile_match or exact_name), score), card))
+        candidates.append((score, card))
 
-    best = max((score for score, _ in candidates), default=(False, 0))
+    best = max((score for score, _ in candidates), default=0)
     selected = []
     for score, card in candidates:
         if score < best:
@@ -488,7 +558,10 @@ async def retrieve_program_exams(
     follow_up = None
     if is_program_exam_question(question):
         selected, recognized = _select_cards(question, cards, trace)
-    elif previous := _pending_exam_question(conversation_history):
+    else:
+        previous = _pending_exam_question(conversation_history)
+        if previous is None:
+            return None
         pending, _ = _select_cards(previous, cards, trace)
         reply = _PROFILE.sub(r"\1", question.strip())
         selected = [
@@ -500,13 +573,6 @@ async def retrieve_program_exams(
             return None
         recognized = selected[0]
         follow_up = f"{previous}\n{question}"
-    elif previous := _subject_exam_anchor(question, conversation_history):
-        selected, recognized = _select_cards(previous, cards, trace)
-        if not selected:
-            return None
-        follow_up = f"{previous}\n{question}"
-    else:
-        return None
 
     codes = sorted(set(_CODE.findall(question)))
     if not selected:

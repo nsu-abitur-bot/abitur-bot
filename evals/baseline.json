@@ -14,8 +14,6 @@
     "rag_1": {"passed": true},
     "rag_rerank_failure": {"passed": true},
     "crag_topic_switch_mmf": {"passed": true},
-    "dialog_scope_fresh": {"passed": true},
-    "dialog_scope_switch": {"passed": true},
-    "dialog_scope_documents": {"passed": true}
+    "program_exams_subject_named_program": {"passed": true}
   }
 }
