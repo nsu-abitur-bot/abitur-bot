@@ -15,7 +15,7 @@ from pipeline.llm_client import LlmAnswer, ask_local_llm
 async def prepare_product() -> None:
     # Fail explicitly on an unavailable reference DB, rather than measuring empty FAQ.
     async with AsyncSessionLocal() as session:
-        faq = await FaqDbService(session).get_all()
+        faq = await FaqDbService(session).get_all(confirmed_only=True)
         abbrev = await AbbrevDbService(session).get_all()
     matcher = get_faq_matcher()
     await asyncio.to_thread(

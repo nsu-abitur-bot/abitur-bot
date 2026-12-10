@@ -98,7 +98,14 @@ async def test_http_edit_reaches_two_caches_and_channel_formatters(
             transport=httpx.ASGITransport(app), base_url="http://fixture"
         ) as client:
             created = await client.post(
-                "/api/v1/faq", json=dict(question=question, answer="fixture-v1")
+                "/api/v1/faq",
+                json=dict(
+                    question=question,
+                    answer="fixture-v1",
+                    verification_status="confirmed",
+                    confirmed_by="Release readiness fixture",
+                    confirmed_at="2026-12-10T00:00:00",
+                ),
             )
             assert created.status_code == 201
             await wait_for_both("fixture-v1")

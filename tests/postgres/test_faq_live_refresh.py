@@ -21,6 +21,14 @@ class ExactEmbeddings:
         ]
 
 
+async def create_confirmed(
+    service: FaqDbService, question: str, aliases: list[str], answer: str
+):
+    return await service.create(
+        question, aliases, answer, metadata={"verification_status": "confirmed"}
+    )
+
+
 async def wait_for_answer(matcher: FAQMatcher, question: str, answer: str | None) -> None:
     async def check() -> None:
         while await matcher.match_async(question) != answer:
@@ -41,8 +49,8 @@ async def test_running_matcher_receives_committed_faq_changes(
         embedder=ExactEmbeddings(),
     )
     async with session_factory() as session:
-        first = await FaqDbService(session).create(
-            "Кто такой Иртегов?", [], "Преподаватель ФИТ НГУ."
+        first = await create_confirmed(
+            FaqDbService(session), "Кто такой Иртегов?", [], "Преподаватель ФИТ НГУ."
         )
 
     dsn = test_engine.url.set(drivername="postgresql").render_as_string(
@@ -53,8 +61,8 @@ async def test_running_matcher_receives_committed_faq_changes(
         await wait_for_answer(matcher, "Кто такой Иртегов?", "Преподаватель ФИТ НГУ.")
 
         async with session_factory() as session:
-            second = await FaqDbService(session).create(
-                "Когда подать документы?", [], "До 25 июля."
+            second = await create_confirmed(
+                FaqDbService(session), "Когда подать документы?", [], "До 25 июля."
             )
         await wait_for_answer(matcher, "Когда подать документы?", "До 25 июля.")
 
@@ -119,7 +127,7 @@ async def test_cancelled_refresh_cannot_publish_over_newer_snapshot(
 
     monkeypatch.setattr(matcher, builder_name, tracked_build)
     async with factory() as session:
-        entry = await FaqDbService(session).create("old question", [], "STALE")
+        entry = await create_confirmed(FaqDbService(session), "old question", [], "STALE")
     old = asyncio.create_task(matcher.refresh_from_db())
     try:
         assert await asyncio.to_thread(started.wait, 10)
@@ -159,7 +167,9 @@ async def test_refresh_reuses_unchanged_and_preserves_last_good_on_failure(
     embeddings = FailingEmbeddings()
     matcher = FAQMatcher(faq_path=tmp_path / "missing.yaml", embedder=embeddings)
     async with factory() as session:
-        entry = await FaqDbService(session).create("known question", [], "last good")
+        entry = await create_confirmed(
+            FaqDbService(session), "known question", [], "last good"
+        )
     await matcher.refresh_from_db()
     index = matcher._index
     signature = matcher._items_signature
@@ -219,7 +229,7 @@ async def test_watcher_failure_does_not_delay_cached_answers_and_retries(
     embeddings = BlockingFailure()
     matcher = FAQMatcher(faq_path=tmp_path / "missing.yaml", embedder=embeddings)
     async with factory() as session:
-        await FaqDbService(session).create("known question", [], "last good")
+        await create_confirmed(FaqDbService(session), "known question", [], "last good")
     dsn = test_engine.url.set(drivername="postgresql").render_as_string(
         hide_password=False
     )
@@ -227,7 +237,7 @@ async def test_watcher_failure_does_not_delay_cached_answers_and_retries(
     try:
         await wait_for_answer(matcher, "known question", "last good")
         async with factory() as session:
-            await FaqDbService(session).create("new question", [], "current")
+            await create_confirmed(FaqDbService(session), "new question", [], "current")
         assert await asyncio.to_thread(started.wait, 10)
         pending_answers = asyncio.gather(
             *(matcher.match_async("known question") for _ in range(3))
