@@ -4,7 +4,13 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import AnswerFeedback, MiniAppConversation, MiniAppTurn, timestamp
+from ..models import (
+    AnswerFeedback,
+    MiniAppConversation,
+    MiniAppProfile,
+    MiniAppTurn,
+    timestamp,
+)
 
 LEASE_DURATION = timedelta(seconds=105)
 
@@ -103,3 +109,39 @@ class MiniAppChatService:
         turn.status = "pending"
         chat.updated_at = now
         return turn
+
+    async def get_profile(self) -> MiniAppProfile | None:
+        """Вернуть сохранённый профиль владельца Mini App или None."""
+        stmt = (
+            select(MiniAppProfile)
+            .filter_by(**self.owner)
+            .execution_options(populate_existing=True)
+        )
+        return await self.session.scalar(stmt)
+
+    async def upsert_profile(
+        self, exam_score: int | None, completed_steps: list[str]
+    ) -> MiniAppProfile:
+        """Создать или обновить профиль владельца Mini App."""
+        now = timestamp()
+        stmt = (
+            insert(MiniAppProfile)
+            .values(
+                **self.owner,
+                exam_score=exam_score,
+                completed_steps=completed_steps,
+                updated_at=now,
+            )
+            .on_conflict_do_update(
+                index_elements=["instance_id", "platform", "external_id"],
+                set_={
+                    "exam_score": exam_score,
+                    "completed_steps": completed_steps,
+                    "updated_at": now,
+                },
+            )
+        )
+        await self.session.execute(stmt)
+        profile = await self.get_profile()
+        assert profile is not None
+        return profile
