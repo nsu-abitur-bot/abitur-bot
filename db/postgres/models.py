@@ -805,6 +805,30 @@ class MiniAppTurn(Base):
     )
 
 
+class MiniAppProfile(Base):
+    """Профиль абитуриента в Mini App (баллы ЕГЭ и пройденные шаги чек-листа)."""
+
+    __tablename__ = "mini_app_profile"
+
+    instance_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(8), primary_key=True)
+    external_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    exam_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    completed_steps: Mapped[list[str]] = mapped_column(
+        JSON, default=list, server_default="[]"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=timestamp, onupdate=timestamp
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "exam_score IS NULL OR (exam_score >= 0 AND exam_score <= 400)",
+            name="ck_mini_app_profile_exam_score",
+        ),
+    )
+
+
 class AnswerAccuracyRun(Base):
     __tablename__ = "answer_accuracy_run"
     __table_args__ = (
