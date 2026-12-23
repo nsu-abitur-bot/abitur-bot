@@ -9,7 +9,7 @@ from bot.core import (
     BotCore,
 )
 from config.chat import CHAT_DISCLAIMER
-from pipeline.chat_access import RateLimitExceeded
+from pipeline.chat_access import LimitReason, RateLimitExceeded
 from pipeline.llm_client import LlmAnswer
 
 
@@ -312,7 +312,8 @@ async def test_rate_limit_skips_llm(monkeypatch):
     monkeypatch.setattr("bot.core.get_redis_client", fake_get_redis_client)
     monkeypatch.setattr(core, "resolve_internal_user_id", fake_resolve_internal_user_id)
     monkeypatch.setattr(
-        "bot.core.reserve_chat_question", AsyncMock(return_value=RateLimitExceeded.USER)
+        "bot.core.reserve_chat_question",
+        AsyncMock(return_value=RateLimitExceeded(LimitReason.MINUTE, 35)),
     )
     monkeypatch.setattr("bot.core.ask_local_llm", ask_llm)
 
@@ -324,7 +325,7 @@ async def test_rate_limit_skips_llm(monkeypatch):
         user_text="Как поступить?",
     )
 
-    assert reply.text == RateLimitExceeded.USER.value
+    assert reply.text == "Вы отправляете вопросы слишком часто. Попробуйте через 35 сек."
     assert FEEDBACK_FOOTER not in reply.text
     ask_llm.assert_not_awaited()
 

@@ -94,6 +94,7 @@ class MessageLogService:
         tokens_used: Optional[int] = None,
         *,
         commit: bool = True,
+        created_at: datetime | None = None,
     ) -> MessageLog:
         """Создает запись в логе сообщений."""
         log_entry = MessageLog(
@@ -105,6 +106,8 @@ class MessageLogService:
             topic_id=topic_id,
             tokens_used=tokens_used,
         )
+        if created_at is not None:
+            log_entry.created_at = created_at
         self.session.add(log_entry)
         if commit:
             await self.session.commit()
@@ -131,6 +134,22 @@ class MessageLogService:
             stmt = stmt.where(MessageLog.user_id == user_id)
         result = await self.session.execute(stmt)
         return result.scalar_one()
+
+    async def recent_input_at(
+        self, user_id: int, after: datetime, position: int
+    ) -> datetime | None:
+        """Время N-го с конца вопроса в открытом слева окне."""
+        return await self.session.scalar(
+            select(MessageLog.created_at)
+            .where(
+                MessageLog.message_type == "user_input",
+                MessageLog.user_id == user_id,
+                MessageLog.created_at > after,
+            )
+            .order_by(MessageLog.created_at.desc())
+            .offset(position - 1)
+            .limit(1)
+        )
 
     async def get_logs_by_session(
         self,

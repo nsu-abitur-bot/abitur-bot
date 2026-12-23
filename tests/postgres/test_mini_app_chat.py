@@ -1,7 +1,7 @@
 import asyncio
 import hmac
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -23,7 +23,7 @@ from db.postgres.services.settings import SettingsService
 from db.redis.client import RedisClient
 from llm.base import LLMResult
 from pipeline import llm_client
-from pipeline.chat_access import RateLimitExceeded
+from pipeline.chat_access import LimitReason, RateLimitExceeded, reserve_chat_question
 from rag.trace import RetrievalResult
 
 SECRET = "local-test-key-with-at-least-32-characters"
@@ -70,6 +70,10 @@ async def bot_chat(mini_api, monkeypatch):
 
 async def test_history_retry_isolation_and_ratings(mini_api, monkeypatch):
     client, maker = mini_api
+    async with maker() as session:
+        settings = SettingsService(session)
+        await settings.update_rate_limit_settings(100, 10)
+        await settings.set_value("rate_limit_user_requests_per_minute", "10")
     generation_started, allow_generation = asyncio.Event(), asyncio.Event()
     contexts = []
     queries = []
@@ -380,6 +384,15 @@ async def test_retries_only_count_when_admitted_to_pipeline(mini_api, monkeypatc
 
     async with maker() as session:
         await SettingsService(session).update_rate_limit_settings(100, 3)
+    limited = await client.post(url, json=second, headers=headers)
+    assert limited.status_code == 429
+    assert 0 < int(limited.headers["Retry-After"]) <= 60
+    assert LimitReason.MINUTE in limited.json()["detail"]
+    assert len(generated) == 2
+    async with maker() as session:
+        await SettingsService(session).set_value(
+            "rate_limit_user_requests_per_minute", "3"
+        )
     assert (await client.post(url, json=second, headers=headers)).status_code == 200
     async with maker() as session:
         logs = list(await session.execute(select(MessageLog.content, MessageLog.id)))
@@ -420,8 +433,9 @@ async def test_messenger_and_mini_app_share_daily_limits(
         )
         assert reply.status_code == expected_status, reply.text
         if expected_status == 429:
-            assert reply.json()["detail"] == RateLimitExceeded.USER.value
-    assert (await ask_bot(44)).text == RateLimitExceeded.SYSTEM.value
+            assert LimitReason.USER in reply.json()["detail"]
+            assert 0 < int(reply.headers["Retry-After"]) <= 86400
+    assert LimitReason.SYSTEM in (await ask_bot(44)).text
     assert generate.await_count == 2
     async with maker() as session:
         logs = await session.scalars(select(MessageLog).order_by(MessageLog.id))
@@ -429,6 +443,34 @@ async def test_messenger_and_mini_app_share_daily_limits(
             {"source": channel},
             {"source": "mini-app"},
         ]
+
+
+async def test_question_windows_across_midnight(mini_api, monkeypatch):
+    _, maker = mini_api
+    midnight = datetime(2026, 12, 24)
+    now = midnight - timedelta(seconds=20)
+    monkeypatch.setattr("pipeline.chat_access.timestamp", lambda: now)
+
+    async def ask(user_id=42):
+        async with maker.begin() as session:
+            return await reserve_chat_question(session, user_id, "chat", "?", "telegram")
+
+    assert isinstance(await ask(), int)
+    now += timedelta(seconds=10)
+    assert isinstance(await ask(), int)
+    assert await ask() == RateLimitExceeded(LimitReason.MINUTE, 50)
+    now = midnight
+    assert await ask() == RateLimitExceeded(LimitReason.MINUTE, 40)
+    assert isinstance(await ask(43), int)
+    now += timedelta(seconds=40)
+    assert isinstance(await ask(), int)
+    for _ in range(4):
+        now += timedelta(minutes=1)
+        assert isinstance(await ask(), int)
+    assert await ask() == RateLimitExceeded(LimitReason.USER, 86400 - 280)
+    for user in range(100, 144):
+        assert isinstance(await ask(user), int)
+    assert await ask(144) == RateLimitExceeded(LimitReason.SYSTEM, 86400 - 280)
 
 
 async def test_pipeline_is_skipped_when_reservation_write_fails(
