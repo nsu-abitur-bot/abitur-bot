@@ -61,8 +61,16 @@ API/бот/планировщик читают снимок экземпляра
 | `crag_allow_refine` | `CRAG_ALLOW_REFINE`, затем true |
 | `crag_use_faculty_table` | `CRAG_USE_FACULTY_TABLE`, затем true |
 | `crag_max_graded_chunks` | `CRAG_MAX_GRADED_CHUNKS`, затем 12 |
-| `rate_limit_system_requests_per_day` | 10000 |
-| `rate_limit_user_requests_per_day` | 100 |
+| `rate_limit_system_requests_per_day` | 50 |
+| `rate_limit_user_requests_per_day` | 5 |
+| `rate_limit_user_requests_per_minute` | 2 |
+
+Бот и Mini App учитывают принятые вопросы совместно. Сутки начинаются
+в 00:00 UTC. Личный лимит за последние 60 секунд действует и через полночь.
+При отказе Mini App получает HTTP 429 с `Retry-After` в секундах.
+Обновление не перезаписывает настройки экземпляра. Для перехода на 50 и 5
+проверьте сохранённые дневные значения в разделе «Правила и лимиты» и
+при необходимости сохраните новые. Минутный порог читается из таблицы settings.
 
 При ошибке чтения CRAG из БД используется env-конфигурация, а не последний
 снимок экземпляра. `CRAG_GRADING_CONCURRENCY` пока читается только из env

@@ -210,7 +210,11 @@ async def send_question(
                 session, user_id, session_id, body.text, "mini-app"
             )
             if isinstance(reservation, RateLimitExceeded):
-                raise HTTPException(429, reservation.value)
+                raise HTTPException(
+                    429,
+                    reservation.message,
+                    headers={"Retry-After": str(reservation.retry_after)},
+                )
             await session.commit()
             answer = await ask_local_llm(
                 body.text,

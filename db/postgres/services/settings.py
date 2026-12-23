@@ -8,8 +8,9 @@ from db.postgres.models import Settings
 
 @dataclass(frozen=True)
 class RateLimitSettingsValues:
-    system_requests_per_day: int = 10000
-    user_requests_per_day: int = 100
+    system_requests_per_day: int = 50
+    user_requests_per_day: int = 5
+    user_requests_per_minute: int = 2
 
 
 class SettingsService:
@@ -21,6 +22,7 @@ class SettingsService:
             [
                 "rate_limit_system_requests_per_day",
                 "rate_limit_user_requests_per_day",
+                "rate_limit_user_requests_per_minute",
             ]
         )
         defaults = RateLimitSettingsValues()
@@ -32,6 +34,10 @@ class SettingsService:
             user_requests_per_day=self._int_value(
                 settings.get("rate_limit_user_requests_per_day"),
                 defaults.user_requests_per_day,
+            ),
+            user_requests_per_minute=self._int_value(
+                settings.get("rate_limit_user_requests_per_minute"),
+                defaults.user_requests_per_minute,
             ),
         )
 

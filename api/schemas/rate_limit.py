@@ -5,13 +5,13 @@ class RateLimitSettings(BaseModel):
     """Настройки дневных лимитов запросов."""
 
     system_requests_per_day: int = Field(
-        10000,
+        50,
         ge=1,
         le=10000000,
         description="Количество запросов в день для всей системы",
     )
     user_requests_per_day: int = Field(
-        100,
+        5,
         ge=1,
         le=100000,
         description="Количество запросов в день для одного пользователя",

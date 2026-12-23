@@ -377,7 +377,7 @@ class BotCore:
                 session, internal_user_id, dialog_session_id, formatted_message, channel
             )
         if isinstance(reservation, RateLimitExceeded):
-            return BotReply(text=reservation.value)
+            return BotReply(text=reservation.message)
 
         answer = await ask_local_llm(
             formatted_message,
