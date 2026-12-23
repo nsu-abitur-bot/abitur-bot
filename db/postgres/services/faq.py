@@ -25,11 +25,12 @@ class FaqDbService:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_all(self) -> list[FaqEntry]:
+    async def get_all(self, *, confirmed_only: bool = False) -> list[FaqEntry]:
         try:
-            result = await self.session.execute(
-                select(FaqEntry).order_by(FaqEntry.created_at)
-            )
+            query = select(FaqEntry).order_by(FaqEntry.created_at)
+            if confirmed_only:
+                query = query.where(FaqEntry.verification_status == "confirmed")
+            result = await self.session.execute(query)
             return list(result.scalars().all())
         except Exception as e:
             logger.error(f"Ошибка получения всех FAQ: {e}")

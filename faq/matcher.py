@@ -376,7 +376,9 @@ class FAQMatcher:
         async with self._refresh_lock:
             async with AsyncSessionLocal() as session:
                 result = await session.execute(
-                    select(FaqEntry).order_by(FaqEntry.created_at, FaqEntry.id)
+                    select(FaqEntry)
+                    .where(FaqEntry.verification_status == "confirmed")
+                    .order_by(FaqEntry.created_at, FaqEntry.id)
                 )
                 entries = result.scalars().all()
                 items = [
