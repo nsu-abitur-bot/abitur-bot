@@ -1,6 +1,6 @@
 import enum
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import List, Optional
 
 from sqlalchemy import (
@@ -8,6 +8,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -255,6 +256,25 @@ class Message(Base):
             f"<Message(id='{self.id}', user_id={self.user_id}, "
             f"session_id='{self.session_id}')>"
         )
+
+
+class TokenAttempt(Base):
+    """One provider attempt. Unconfirmed rows continue to consume their reserve."""
+
+    __tablename__ = "token_attempt"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    question_id: Mapped[int] = mapped_column(BigInteger)
+    input_tokens: Mapped[int] = mapped_column(BigInteger)
+    output_tokens: Mapped[int] = mapped_column(BigInteger)
+    embedding_tokens: Mapped[int] = mapped_column(BigInteger)
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    __table_args__ = (
+        CheckConstraint(
+            "input_tokens >= 0 AND output_tokens >= 0 AND embedding_tokens >= 0",
+            name="ck_token_attempt_nonnegative",
+        ),
+    )
 
 
 class MessageLog(Base):

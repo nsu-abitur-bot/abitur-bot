@@ -3,11 +3,13 @@
 import asyncio
 import logging
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 from lightrag.utils import Tokenizer
 
+from llm.token_budget import QuestionBudget, bind_budget, current_budget
 from rag import graph_memory as graph_memory_module
 from rag.graph_memory import GraphMemory
 from rag.trace import RetrievalResult, capture_lightrag_trace
@@ -24,6 +26,9 @@ async def queued_graph(monkeypatch, tmp_path):
 
         async def __call__(self, texts):
             marker = texts[0]
+            if marker.startswith("budget-"):
+                budget = current_budget.get()
+                assert marker == f"budget-{budget.question_id if budget else None}"
             logging.getLogger("lightrag").info("callback %s", marker)
             if marker.endswith("ERROR"):
                 raise ValueError(marker)
@@ -71,6 +76,16 @@ async def _call(graph, callback: str, marker: str):
     if callback == "embedding":
         return await graph.chunks_vdb.embedding_func([marker])
     return await graph.llm_model_func(marker)
+
+
+@pytest.mark.parametrize("callback", ["embedding", "llm"])
+async def test_budget_follows_queue_job_and_clears_for_indexing(queued_graph, callback):
+    for question in (21, 22):
+        with bind_budget(
+            QuestionBudget(AsyncMock(), question, asyncio.get_running_loop())
+        ):
+            await _call(queued_graph, callback, f"budget-{question}")
+    await _call(queued_graph, callback, "budget-None")
 
 
 @pytest.mark.parametrize("callback", ["embedding", "llm"])

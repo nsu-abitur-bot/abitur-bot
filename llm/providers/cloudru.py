@@ -8,6 +8,7 @@ import httpx
 
 from config.instance import get_setting
 from llm.base import BaseLLMProvider, LLMResult
+from llm.token_budget import BudgetUnavailable, finish_embeddings, reserve_embeddings
 
 MODEL = "ai-sage/Giga-Embeddings-instruct-3B"
 BASE_URL = "https://foundation-models.api.cloud.ru/v1"
@@ -53,6 +54,7 @@ class CloudRuEmbedding:
             ) as client:
                 for start in range(0, len(texts), 16):
                     batch = texts[start : start + 16]
+                    attempt = reserve_embeddings(batch)
                     response = client.post(
                         BASE_URL + "/embeddings",
                         headers={"Authorization": "Bearer " + self._key},
@@ -67,6 +69,11 @@ class CloudRuEmbedding:
                             "Cloud.ru отклонил запрос эмбеддингов", response.status_code
                         )
                     body = response.json()
+                    usage = body.get("usage")
+                    if isinstance(usage, dict) and usage.get(
+                        "prompt_tokens"
+                    ) == usage.get("total_tokens"):
+                        finish_embeddings(attempt, usage.get("total_tokens"))
                     if body.get("model", self.model) != self.model:
                         raise CloudRuError("Cloud.ru вернул другую модель")
                     data = body["data"]
@@ -91,7 +98,7 @@ class CloudRuEmbedding:
                         ordered[index] = vector
                     vectors.extend(ordered[index] for index in range(len(batch)))
             return vectors
-        except CloudRuError:
+        except (CloudRuError, BudgetUnavailable):
             raise
         except Exception:
             raise CloudRuError("Не удалось получить эмбеддинги Cloud.ru") from None

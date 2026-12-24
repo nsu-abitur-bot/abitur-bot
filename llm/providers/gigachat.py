@@ -19,6 +19,7 @@ import httpx
 
 from config.instance import get_setting
 from llm.base import BaseLLMProvider, LLMResult
+from llm.token_budget import BudgetUnavailable, finish_embeddings, reserve_embeddings
 
 MODEL_DIMENSIONS = {"Embeddings": 1024, "Embeddings-2": 1024, "EmbeddingsGigaR": 2560}
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
@@ -183,6 +184,7 @@ class GigaChatEmbedding:
             transient_retries = 0
             while True:
                 token = self._access_token(client)
+                attempt = reserve_embeddings(batch)
                 response = client.post(
                     EMBEDDINGS_URL,
                     headers={"Authorization": "Bearer " + token},
@@ -209,7 +211,14 @@ class GigaChatEmbedding:
                     time.sleep(min(delay, 10))
                     continue
                 self._check_status(response)
-                return self._vectors(response.json(), len(batch))
+                body = response.json()
+                vectors = self._vectors(body, len(batch))
+                counts = [
+                    (row.get("usage") or {}).get("prompt_tokens") for row in body["data"]
+                ]
+                if all(type(count) is int and count > 0 for count in counts):
+                    finish_embeddings(attempt, sum(x for x in counts if x is not None))
+                return vectors
 
     def _vectors(self, data: Any, count: int) -> list[list[float]]:
         rows = data.get("data") if isinstance(data, dict) else None
@@ -251,7 +260,7 @@ class GigaChatEmbedding:
                     batch = texts[start : start + 16]
                     result.extend(self._embed_batch(client, batch))
                 return result
-        except GigaChatError:
+        except (GigaChatError, BudgetUnavailable):
             raise
         except Exception:
             raise GigaChatError("Ошибка соединения или ответа GigaChat") from None

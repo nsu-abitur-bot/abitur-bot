@@ -10,6 +10,7 @@ from openai import AsyncOpenAI
 from config.instance import get_setting
 from llm.base import BaseLLMProvider, LLMResult, LLMUsage, ToolExecutor, ToolSpec
 from llm.profiles import LLMProfile
+from llm.token_budget import current_budget, finish_generation, reserve_generation
 
 
 class DeepSeekProvider(BaseLLMProvider):
@@ -26,6 +27,12 @@ class DeepSeekProvider(BaseLLMProvider):
 
     async def aclose(self) -> None:
         await self.client.close()
+
+    def _transport(self) -> AsyncOpenAI:
+        # A retry would be a separate potentially billable attempt.
+        if current_budget.get() is not None:
+            return self.client.with_options(max_retries=0)
+        return self.client
 
     def _params(self, profile: LLMProfile | None) -> dict[str, Any]:
         return {
@@ -57,9 +64,14 @@ class DeepSeekProvider(BaseLLMProvider):
     async def generate_with_usage(
         self, messages: list[BaseMessage], profile: LLMProfile | None = None, **kwargs
     ) -> LLMResult:
-        response = await self.client.chat.completions.create(
-            messages=cast(Any, self._messages(messages)), **self._params(profile)
+        history = self._messages(messages)
+        params = self._params(profile)
+        client = self._transport()
+        attempt = await reserve_generation(history, params)
+        response = await client.chat.completions.create(
+            messages=cast(Any, history), **params
         )
+        await finish_generation(attempt, response.usage)
         choice = response.choices[0]
         if choice.finish_reason != "stop":
             raise RuntimeError(
@@ -84,19 +96,28 @@ class DeepSeekProvider(BaseLLMProvider):
     async def generate_stream(
         self, messages: list[BaseMessage], profile: LLMProfile | None = None, **kwargs
     ) -> AsyncIterator[str]:
-        stream = await self.client.chat.completions.create(
-            messages=cast(Any, self._messages(messages)),
+        history = self._messages(messages)
+        params = self._params(profile)
+        client = self._transport()
+        attempt = await reserve_generation(history, params)
+        stream = await client.chat.completions.create(
+            messages=cast(Any, history),
             stream=True,
-            **self._params(profile),
+            stream_options={"include_usage": True},
+            **params,
         )
         finish = None
+        usage = None
         async with stream:
             async for chunk in stream:
+                if chunk.usage is not None:
+                    usage = chunk.usage
                 if chunk.choices:
                     choice = chunk.choices[0]
                     finish = choice.finish_reason or finish
                     if choice.delta.content:
                         yield choice.delta.content
+        await finish_generation(attempt, usage)
         if finish != "stop":
             raise RuntimeError("DeepSeek не завершил потоковый ответ")
 
@@ -133,7 +154,9 @@ class DeepSeekProvider(BaseLLMProvider):
                     if iteration == 3
                     else "auto"
                 )
-            stream = await self.client.chat.completions.create(
+            client = self._transport()
+            attempt = await reserve_generation(history, params)
+            stream = await client.chat.completions.create(
                 messages=cast(Any, history),
                 stream=True,
                 stream_options={"include_usage": True},
@@ -142,13 +165,11 @@ class DeepSeekProvider(BaseLLMProvider):
             text: list[str] = []
             calls: dict[int, dict[str, Any]] = {}
             finish = None
+            round_usage = None
             async with stream:
                 async for chunk in stream:
                     if chunk.usage is not None:
-                        part = _usage(chunk.usage)
-                        usage.prompt_tokens += part.prompt_tokens
-                        usage.completion_tokens += part.completion_tokens
-                        usage.total_tokens += part.total_tokens
+                        round_usage = chunk.usage
                     if not chunk.choices:
                         continue
                     choice = chunk.choices[0]
@@ -171,6 +192,11 @@ class DeepSeekProvider(BaseLLMProvider):
                         if call.function:
                             item["function"]["name"] += call.function.name or ""
                             item["function"]["arguments"] += call.function.arguments or ""
+            await finish_generation(attempt, round_usage)
+            part = _usage(round_usage)
+            usage.prompt_tokens += part.prompt_tokens
+            usage.completion_tokens += part.completion_tokens
+            usage.total_tokens += part.total_tokens
             if not calls:
                 if finish != "stop":
                     raise RuntimeError("DeepSeek не завершил потоковый ответ")

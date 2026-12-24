@@ -233,6 +233,8 @@ async def send_question(
 
     if user_id is None or not answer or answer.failed:
         await _finish_failed(session, service, chat_id, turn_id, attempt)
+        if answer and answer.budget_limited:
+            raise HTTPException(429, answer.text)
         raise HTTPException(503, "Ответ не получен. Попробуйте отправить вопрос ещё раз.")
 
     async with session.begin():

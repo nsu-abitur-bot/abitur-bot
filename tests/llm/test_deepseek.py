@@ -1,7 +1,9 @@
 """Contract tests use the real OpenAI SDK over a synthetic HTTP transport."""
 
+import asyncio
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -15,6 +17,7 @@ from llm.base import ToolSpec
 from llm.profiles import LLMProfile
 from llm.providers.deepseek import DeepSeekProvider
 from llm.providers.deepseek_graph_adapters import DeepSeekLLM
+from llm.token_budget import BudgetUnavailable, QuestionBudget, bind_budget
 
 
 @pytest.fixture
@@ -133,6 +136,65 @@ async def test_required_tool_is_forced_only_before_its_result(provider):
         )
         assert result.text == "Средний балл: 63.27"
         assert len(requests) == 2
+    finally:
+        await provider.aclose()
+
+
+async def test_meter_each_round_and_disable_sdk_retries(provider):
+    ledger = AsyncMock()
+    ledger.reserve.side_effect = [1, 2, 3, 4, None]
+    budget = QuestionBudget(ledger, 23, asyncio.get_running_loop())
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return sse(
+                [
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "t",
+                                "type": "function",
+                                "function": {"name": "scores", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                ],
+                finish="tool_calls",
+            )
+        if len(calls) == 2:
+            return sse([{"content": "ok"}])
+        if len(calls) == 3:
+            return sse([{"content": "partial"}], usage=False)
+        return httpx.Response(500, json={"error": "failed"})
+
+    await connect(provider, handler)
+    provider.client.max_retries = 2
+    messages = [HumanMessage(content="test")]
+    try:
+        with bind_budget(budget):
+            answer = await provider.generate_with_tools(
+                messages,
+                [ToolSpec("scores", "test", {})],
+                AsyncMock(return_value="result"),
+            )
+            assert answer.usage.total_tokens == 24
+            await provider.generate_stream_with_usage(messages)
+            with pytest.raises(APIStatusError):
+                await provider.generate_with_usage(messages)
+            with pytest.raises(BudgetUnavailable):
+                await provider.generate_with_usage(messages)
+        assert len(calls) == 4
+        assert [x.args for x in ledger.settle.await_args_list] == [
+            (1, 10, 2, 0),
+            (2, 10, 2, 0),
+        ]
+        assert (
+            ledger.reserve.await_args_list[1].args[1]
+            > ledger.reserve.await_args_list[0].args[1]
+        )
     finally:
         await provider.aclose()
 
