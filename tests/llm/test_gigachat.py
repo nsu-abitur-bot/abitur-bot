@@ -1,10 +1,13 @@
+import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from llm.providers.gigachat import GigaChatEmbedding, GigaChatError
+from llm.token_budget import QuestionBudget, bind_budget
 
 
 def adapter(handler, **kwargs):
@@ -175,6 +178,29 @@ def test_transient_embedding_failure_is_retried(status, monkeypatch):
     assert len(adapter(handler).embed_query("question")) == 2560
     assert calls == 3
     assert len(sleeps) == 2
+
+
+async def test_budget_reserves_each_retry_and_settles_success():
+    attempts = []
+
+    def handler(request):
+        if request.url.path.endswith("/oauth"):
+            return httpx.Response(
+                200, json={"access_token": "token", "expires_at": time.time() + 1800}
+            )
+        attempts.append(request)
+        if len(attempts) == 1:
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        return httpx.Response(
+            200, json={"data": [{**vector(), "usage": {"prompt_tokens": 7}}]}
+        )
+
+    ledger = AsyncMock()
+    ledger.reserve.side_effect = [11, 12]
+    with bind_budget(QuestionBudget(ledger, 10, asyncio.get_running_loop())):
+        await adapter(handler)(["question"])
+    assert ledger.reserve.await_count == 2
+    ledger.settle.assert_awaited_once_with(12, 0, 0, 7)
 
 
 def test_error_identifies_status_without_upstream_body(monkeypatch):

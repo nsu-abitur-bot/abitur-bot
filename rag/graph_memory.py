@@ -32,6 +32,7 @@ from llm.providers.deepseek_graph_adapters import DeepSeekLLM
 from llm.providers.gemini_graph_adapters import GeminiEmbedding, GeminiLLM
 from llm.providers.gigachat import GigaChatEmbedding
 from llm.providers.openai_graph_adapters import OpenAIEmbedding, OpenAILLM
+from llm.token_budget import require_metered_provider
 from rag import pg_storage
 from rag.crag import CragChunk, load_crag_config, run_crag
 from rag.dialog_context import prior_search_history
@@ -546,6 +547,9 @@ class GraphMemory:
                 @trace_worker_callback
                 async def embedding_func(texts: List[str]) -> List[List[float]]:
                     provider = embedding_provider
+                    require_metered_provider(
+                        provider, {"cloudru", "gigachat", "gemini", "openai"}
+                    )
                     if provider == "openai":
                         adapter = OpenAIEmbedding(
                             api_key=get_setting("OPENAI_API_KEY", ""),
@@ -568,6 +572,7 @@ class GraphMemory:
                 @trace_worker_callback
                 async def llm_model_func(prompt: str, **kwargs) -> str:
                     provider = get_setting("LIGHTRAG_LLM_PROVIDER", "gemini")
+                    require_metered_provider(provider, {"deepseek", "gemini", "openai"})
                     if provider == "openai":
                         adapter = OpenAILLM(
                             api_key=get_setting("OPENAI_API_KEY", ""),

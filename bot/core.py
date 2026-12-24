@@ -390,6 +390,8 @@ class BotCore:
 
         if not answer:
             return BotReply(text="Ответ не найден")
+        if answer.budget_limited:
+            return BotReply(text=answer.text)
 
         # Разметку выбираем здесь: пайплайн отдаёт текст и источники без
         # привязки к каналу, а Telegram и MAX понимают её по-разному.

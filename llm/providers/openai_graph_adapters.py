@@ -7,6 +7,13 @@ from openai import AsyncOpenAI
 
 from config.instance import get_setting
 from llm.profiles import LLMProfiles
+from llm.token_budget import (
+    current_budget,
+    finish_generation,
+    reserve_embedding_batch,
+    reserve_generation,
+    settle_embedding_batch,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,17 +87,23 @@ class OpenAILLM:
                 messages.append({"role": "system", "content": kwargs["system_prompt"]})
             messages.append({"role": "user", "content": prompt})
 
-            response = await self.client.responses.create(
+            maximum = int(kwargs.get("max_tokens", self.profile.max_tokens or 2000))
+            client = (
+                self.client.with_options(max_retries=0)
+                if current_budget.get()
+                else self.client
+            )
+            attempt = await reserve_generation(messages, {"max_tokens": maximum})
+            response = await client.responses.create(
                 model=self.model,
                 input=messages,
-                max_output_tokens=int(
-                    kwargs.get("max_tokens", self.profile.max_tokens or 2000)
-                ),
+                max_output_tokens=maximum,
                 temperature=float(
                     kwargs.get("temperature", self.profile.temperature or 0.2)
                 ),
             )
 
+            await finish_generation(attempt, getattr(response, "usage", None))
             return response.output_text.strip()
         except Exception:
             # Ошибку не глотаем и пустую строку не подставляем: на индексации
@@ -147,11 +160,20 @@ class OpenAIEmbedding:
         # чанк — NaN-строку, которая до переиндексации попадает в топ-1 (#283).
         # Повторы при сбое делает сам LightRAG.
         try:
-            response = await self.client.embeddings.create(
+            client = (
+                self.client.with_options(max_retries=0)
+                if current_budget.get()
+                else self.client
+            )
+            attempt = await reserve_embedding_batch(texts)
+            response = await client.embeddings.create(
                 model=self.model,
                 input=texts,
             )
         except Exception as e:
             logger.error(f"Error in OpenAIEmbedding: {e}")
             raise
+        await settle_embedding_batch(
+            attempt, getattr(getattr(response, "usage", None), "total_tokens", None)
+        )
         return [item.embedding for item in response.data]

@@ -2,6 +2,7 @@ import logging
 
 from config.instance import get_setting
 from llm.base import BaseLLMProvider
+from llm.token_budget import require_metered_provider
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,9 @@ def get_llm_provider() -> BaseLLMProvider:
         - "deepseek" (только текст)
     """
     global _provider_instance, _provider_signature
+    require_metered_provider(
+        get_setting("LLM_PROVIDER", "gemini").lower(), {"deepseek", "gemini", "openai"}
+    )
     signature = tuple(
         get_setting(k)
         for k in (
@@ -79,6 +83,7 @@ def get_faq_provider() -> BaseLLMProvider:
     name = get_setting(
         "FAQ_EMBEDDING_PROVIDER", "gemini" if default == "deepseek" else default
     )
+    require_metered_provider(name, {"cloudru", "gigachat", "gemini", "openai"})
     if name == get_setting("LLM_PROVIDER", "gemini"):
         return get_llm_provider()
     signature = (

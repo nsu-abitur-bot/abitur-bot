@@ -445,6 +445,30 @@ async def test_messenger_and_mini_app_share_daily_limits(
         ]
 
 
+async def test_budget_denial_is_visible_in_both_channels(mini_api, bot_chat, monkeypatch):
+    client, maker = mini_api
+    answer = llm_client.LlmAnswer(
+        text="Недостаточно бюджета", failed=True, budget_limited=True
+    )
+    monkeypatch.setattr("bot.core.ask_local_llm", AsyncMock(return_value=answer))
+    monkeypatch.setattr(
+        "api.routes.mini_app.ask_local_llm", AsyncMock(return_value=answer)
+    )
+    reply = await bot_chat.handle_message(
+        "telegram", "42", "telegram:42", "user", "Вопрос"
+    )
+    assert reply.text == answer.text and reply.feedback_id is None
+    chat_id = str(uuid4())
+    await client.post(CHATS, json={"id": chat_id}, headers=auth())
+    response = await client.post(
+        f"{CHATS}/{chat_id}/turns",
+        json={"id": str(uuid4()), "text": "Вопрос"},
+        headers=auth(),
+    )
+    assert response.status_code == 429
+    assert response.json()["detail"] == answer.text
+
+
 async def test_question_windows_across_midnight(mini_api, monkeypatch):
     _, maker = mini_api
     midnight = datetime(2026, 12, 24)

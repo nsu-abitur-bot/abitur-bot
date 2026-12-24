@@ -17,6 +17,7 @@ from config.university import identity
 from db.postgres.db import AsyncSessionLocal
 from db.postgres.services.message import MessageService
 from db.postgres.services.message_log import MessageLogService
+from db.postgres.services.token_budget import TokenLedger
 from db.postgres.services.topic import TopicService
 from db.postgres.services.user import UserService
 from db.redis.client import HISTORY_LIMIT, RedisClient
@@ -24,6 +25,7 @@ from faq.matcher import FAQMatcher, get_faq_matcher, load_faq_threshold
 from llm.base import LLMUsage, ToolExecutor, ToolSpec
 from llm.factory import get_llm_provider
 from llm.profiles import LLMProfiles
+from llm.token_budget import QuestionBudget, bind_budget, current_budget
 from pipeline.prompts import (
     INTENT_PROMPT_TEMPLATE,
     LIGHTRAG_FORMAT_HINT,
@@ -93,6 +95,7 @@ class LlmAnswer:
     trace: AnswerTrace = field(default_factory=AnswerTrace)
     history_entry: dict = field(default_factory=dict)
     failed: bool = False
+    budget_limited: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.text)
@@ -1092,6 +1095,18 @@ def _store_answer(
     return entry
 
 
+def _limited_answer(ctx: _Ctx) -> LlmAnswer:
+    return LlmAnswer(
+        text=(
+            "Сейчас для этого вопроса недостаточно доступного бюджета моделей. "
+            "Попробуйте позже. Суточные лимиты обновляются в 00:00 UTC."
+        ),
+        trace=ctx.trace,
+        failed=True,
+        budget_limited=True,
+    )
+
+
 @request_timed("pipeline_total")
 async def ask_local_llm(
     message: str,
@@ -1122,6 +1137,16 @@ async def ask_local_llm(
         status_callback=status_callback,
     )
 
+    # Only the bot and Mini App pass a committed admission ID. Evaluations
+    # and index jobs run outside the user budget.
+    budget = (
+        QuestionBudget(
+            TokenLedger(AsyncSessionLocal), log_entry_id, asyncio.get_running_loop()
+        )
+        if log_entry_id is not None
+        else None
+    )
+    budget_token = current_budget.set(budget)
     try:
         current = {"role": "user", "content": message}
         redis_client = None
@@ -1133,14 +1158,18 @@ async def ask_local_llm(
 
         # Классификация темы нужна только аналитическому логу и на ответ не
         # влияет — уезжает в фон.
-        _spawn_bg(_classify_intent_bg(expanded_message, log_entry_id, session_id))
+        # These optional paths have independent failure flags but share the
+        # ledger. An exhausted generation budget must not suppress a FAQ hit.
+        with bind_budget(replace(budget) if budget else None):
+            _spawn_bg(_classify_intent_bg(expanded_message, log_entry_id, session_id))
 
         await ctx.emit_status(STATUS_FAQ_LOOKUP)
 
         # FAQ и история стартуют параллельно: FAQ отвечает за 0.3-1с, история
         # за ~10мс. Поиск в базе знаний нельзя запускать до результата FAQ.
         faq_matcher = get_faq_matcher()
-        task_faq = asyncio.create_task(_match_faq(faq_matcher, expanded_message))
+        with bind_budget(replace(budget) if budget else None):
+            task_faq = asyncio.create_task(_match_faq(faq_matcher, expanded_message))
         task_history = (
             asyncio.create_task(redis_client.get_history(session_id))
             if redis_client is not None
@@ -1185,6 +1214,10 @@ async def ask_local_llm(
             history_text = _build_history_text(previous)
             rag = await _retrieve_context(expanded_message, history_text, ctx)
 
+        # CRAG and LightRAG can convert provider errors to empty retrievals.
+        # Never turn budget denial into an answer without the required sources.
+        if budget and budget.denied:
+            return _limited_answer(ctx)
         content, answer_sources = await _generate_answer(
             rag,
             previous,
@@ -1192,6 +1225,8 @@ async def ask_local_llm(
             ctx,
             stream_callback,
         )
+        if budget and budget.denied:
+            return _limited_answer(ctx)
         # Вопрос остался без содержательного ответа — в очередь редактору (#258):
         # тип no_answer агрегируется MessageLogService.get_question_groups,
         # так что повторы одного вопроса накапливаются с частотой.
@@ -1213,6 +1248,8 @@ async def ask_local_llm(
         )
 
     except Exception as e:
+        if budget and budget.denied:
+            return _limited_answer(ctx)
         logger.error(f"[{session_id}] LLM error: {e}")
         ctx.log(
             "llm_response",
@@ -1221,6 +1258,8 @@ async def ask_local_llm(
             latency_ms=ctx.latency_ms(),
         )
         return LlmAnswer(text="Что-то пошло не так", trace=ctx.trace, failed=True)
+    finally:
+        current_budget.reset(budget_token)
 
 
 async def cleanup_redis():

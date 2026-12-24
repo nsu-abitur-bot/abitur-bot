@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from functools import wraps
 from typing import Generator, Optional, TypeVar
 
+from llm.token_budget import QuestionBudget, bind_budget, current_budget
+
 LIGHTRAG_LOGGER_NAME = "lightrag"
 RAG_INTERNAL_LOG_LIMIT = 120
 T = TypeVar("T")
@@ -141,8 +143,13 @@ def trace_worker_callback(
     """Bind the trace carried by a queue job, including wait_for child tasks."""
 
     @wraps(function)
-    async def wrapped(*args, _lightrag_trace: LightragTrace | None = None, **kwargs) -> T:
-        with _bind_trace(_lightrag_trace):
+    async def wrapped(
+        *args,
+        _lightrag_trace: LightragTrace | None = None,
+        _question_budget: QuestionBudget | None = None,
+        **kwargs,
+    ) -> T:
+        with _bind_trace(_lightrag_trace), bind_budget(_question_budget):
             return await function(*args, **kwargs)
 
     return wrapped
@@ -164,7 +171,10 @@ def trace_queued_callback(
     async def wrapped(*args, **kwargs) -> T:
         trace = _active_trace.get()
         try:
-            with _bind_trace(None):
+            budget = current_budget.get()
+            if budget is not None:
+                kwargs["_question_budget"] = budget
+            with _bind_trace(None), bind_budget(None):
                 return await function(*args, _lightrag_trace=trace, **kwargs)
         except Exception as exc:
             if trace is not None:

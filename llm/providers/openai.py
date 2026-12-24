@@ -6,11 +6,18 @@ from urllib.parse import urlsplit
 import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import OpenAIEmbeddings
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, OpenAI
 
 from config.instance import get_setting
 from llm.base import BaseLLMProvider, LLMResult, LLMUsage, ToolExecutor, ToolSpec
 from llm.profiles import LLMProfile, LLMProfiles
+from llm.token_budget import (
+    current_budget,
+    finish_embeddings,
+    finish_generation,
+    reserve_embeddings,
+    reserve_generation,
+)
 
 # Максимум раундов «модель -> инструменты -> модель» перед финальным ответом.
 _MAX_TOOL_ITERATIONS = 3
@@ -98,6 +105,13 @@ class OpenAIProvider(BaseLLMProvider):
         )
         return temperature, max_tokens, timeout
 
+    def _transport(self) -> AsyncOpenAI:
+        return (
+            self.client.with_options(max_retries=0)
+            if current_budget.get()
+            else self.client
+        )
+
     async def generate_with_usage(
         self,
         messages: List[BaseMessage],
@@ -107,8 +121,9 @@ class OpenAIProvider(BaseLLMProvider):
         openai_messages: Any = [self._to_openai_message(m) for m in messages]
         temperature, max_tokens, timeout = self._resolve_params(profile)
 
+        attempt = await reserve_generation(openai_messages, {"max_tokens": max_tokens})
         try:
-            completion = await self.client.responses.create(
+            completion = await self._transport().responses.create(
                 model=self.model_name,
                 input=openai_messages,
                 max_output_tokens=max_tokens,
@@ -122,6 +137,7 @@ class OpenAIProvider(BaseLLMProvider):
             )
             raise
 
+        await finish_generation(attempt, getattr(completion, "usage", None))
         content: Any = completion.output_text
         text = content.strip() if isinstance(content, str) else str(content or "")
 
@@ -141,8 +157,9 @@ class OpenAIProvider(BaseLLMProvider):
         openai_messages: Any = [self._to_openai_message(m) for m in messages]
         temperature, max_tokens, timeout = self._resolve_params(profile)
 
+        attempt = await reserve_generation(openai_messages, {"max_tokens": max_tokens})
         try:
-            async with self.client.responses.stream(
+            async with self._transport().responses.stream(
                 model=self.model_name,
                 input=openai_messages,
                 max_output_tokens=max_tokens,
@@ -154,6 +171,11 @@ class OpenAIProvider(BaseLLMProvider):
                         delta = getattr(event, "delta", "")
                         if delta:
                             yield delta
+                    elif getattr(event, "type", None) == "response.completed":
+                        await finish_generation(
+                            attempt,
+                            getattr(getattr(event, "response", None), "usage", None),
+                        )
         except Exception:
             logger.exception(
                 "Ошибка стриминга OpenAI (proxy=%s)",
@@ -173,8 +195,9 @@ class OpenAIProvider(BaseLLMProvider):
 
         chunks: list[str] = []
         usage = LLMUsage()
+        attempt = await reserve_generation(openai_messages, {"max_tokens": max_tokens})
         try:
-            async with self.client.responses.stream(
+            async with self._transport().responses.stream(
                 model=self.model_name,
                 input=openai_messages,
                 max_output_tokens=max_tokens,
@@ -193,6 +216,7 @@ class OpenAIProvider(BaseLLMProvider):
                     elif event_type == "response.completed":
                         response = getattr(event, "response", None)
                         raw_usage = getattr(response, "usage", None)
+                        await finish_generation(attempt, raw_usage)
                         if raw_usage is not None:
                             usage = _usage_from_openai_metadata(raw_usage)
         except Exception:
@@ -234,8 +258,16 @@ class OpenAIProvider(BaseLLMProvider):
             if required_tool:
                 stream_kwargs["tool_choice"] = {"type": "function", "name": required_tool}
 
+        attempt = await reserve_generation(
+            input_list,
+            {
+                "max_tokens": max_tokens,
+                "tools": openai_tools or [],
+                "tool_choice": stream_kwargs.get("tool_choice"),
+            },
+        )
         try:
-            async with self.client.responses.stream(**stream_kwargs) as stream:
+            async with self._transport().responses.stream(**stream_kwargs) as stream:
                 async for event in stream:
                     if getattr(event, "type", None) == "response.output_text.delta":
                         delta = getattr(event, "delta", "")
@@ -253,6 +285,7 @@ class OpenAIProvider(BaseLLMProvider):
             raise
 
         raw_usage = getattr(final_response, "usage", None)
+        await finish_generation(attempt, raw_usage)
         if raw_usage is not None:
             usage = _usage_from_openai_metadata(raw_usage)
 
@@ -330,6 +363,8 @@ class OpenAIProvider(BaseLLMProvider):
         return LLMResult(text=text, usage=usage)
 
     def get_embeddings_model(self) -> Any:
+        if current_budget.get() is not None:
+            return _QuestionEmbeddings(self._sync_http_client)
         embedding_kwargs: dict[str, Any] = {
             "api_key": get_setting("OPENAI_API_KEY"),
             "base_url": get_setting("OPENAI_BASE_URL"),
@@ -358,6 +393,33 @@ class OpenAIProvider(BaseLLMProvider):
             message.content if isinstance(message.content, str) else str(message.content)
         )
         return {"role": role, "content": content}
+
+
+class _QuestionEmbeddings:
+    """Keep usage and attempt boundaries visible for FAQ questions."""
+
+    def __init__(self, http_client: httpx.Client | None):
+        self.http_client = http_client
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        client = OpenAI(
+            api_key=get_setting("OPENAI_API_KEY"),
+            base_url=get_setting("OPENAI_BASE_URL"),
+            timeout=float(LLMProfiles.EMBEDDING.timeout or 60),
+            http_client=self.http_client,
+            max_retries=0,
+        )
+        try:
+            attempt = reserve_embeddings(texts)
+            response = client.embeddings.create(
+                model=get_setting("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"),
+                input=texts,
+            )
+            finish_embeddings(attempt, getattr(response.usage, "total_tokens", None))
+            return [item.embedding for item in response.data]
+        finally:
+            if self.http_client is None:
+                client.close()
 
 
 def tool_spec_to_openai(tool: ToolSpec) -> dict[str, Any]:

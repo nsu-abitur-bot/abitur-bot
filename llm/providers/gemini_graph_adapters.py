@@ -6,6 +6,8 @@ from google.genai import types
 
 from config.instance import get_setting
 from llm.profiles import LLMProfiles
+from llm.providers.gemini import embedding_usage, finish_gemini, reserve_gemini
+from llm.token_budget import reserve_embedding_batch, settle_embedding_batch
 
 logger = logging.getLogger(__name__)
 
@@ -49,11 +51,13 @@ class GeminiLLM:
             if system_prompt:
                 config.system_instruction = system_prompt
 
+            attempt = await reserve_gemini([prompt], config)
             response = await self.client.aio.models.generate_content(
                 model=self.model,
                 contents=prompt,
                 config=config,
             )
+            await finish_gemini(attempt, getattr(response, "usage_metadata", None))
             content = response.text
             return content.strip() if isinstance(content, str) else str(content or "")
         except Exception:
@@ -90,6 +94,7 @@ class GeminiEmbedding:
         # чанк — NaN-строку, которая до переиндексации попадает в топ-1 (#283).
         # Повторы при сбое делает сам LightRAG.
         try:
+            attempt = await reserve_embedding_batch(texts)
             result = await self.client.aio.models.embed_content(
                 model=self.model,
                 contents=cast(types.ContentListUnion, texts),
@@ -105,6 +110,8 @@ class GeminiEmbedding:
             logger.error(f"Error in GeminiEmbedding: {e}")
             raise
 
+        if attempt is not None:
+            await settle_embedding_batch(attempt, embedding_usage(result, len(texts)))
         embeddings = [emb.values for emb in result.embeddings or []]
         if len(embeddings) != len(texts) or any(not values for values in embeddings):
             raise RuntimeError(

@@ -8,11 +8,68 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from config.instance import get_setting
 from llm.base import BaseLLMProvider, LLMResult, LLMUsage, ToolExecutor, ToolSpec
 from llm.profiles import LLMProfile
+from llm.token_budget import (
+    current_budget,
+    finish_embeddings,
+    reserve_embeddings,
+    reserve_generation,
+)
 
 logger = logging.getLogger(__name__)
 
 # Максимум раундов «модель -> инструменты -> модель» перед финальным ответом.
 _MAX_TOOL_ITERATIONS = 3
+
+
+async def reserve_gemini(
+    contents: list[Any], config: types.GenerateContentConfig
+) -> int | None:
+    if current_budget.get() is None:
+        return None
+    settings = config.model_dump(mode="json", exclude={"http_options"}, exclude_none=True)
+    if config.max_output_tokens is None:
+        config.max_output_tokens = 1024
+    if config.http_options is None:
+        config.http_options = types.HttpOptions()
+    config.http_options.retry_options = types.HttpRetryOptions(attempts=1)
+    config.automatic_function_calling = types.AutomaticFunctionCallingConfig(disable=True)
+    messages = [
+        item.model_dump(mode="json", exclude_none=True)
+        if isinstance(item, types.Content)
+        else item
+        for item in contents
+    ]
+    return await reserve_generation(
+        messages, {**settings, "max_tokens": config.max_output_tokens}
+    )
+
+
+async def finish_gemini(attempt: int | None, raw: Any) -> None:
+    budget = current_budget.get()
+    inputs = getattr(raw, "prompt_token_count", None)
+    total = getattr(raw, "total_token_count", None)
+    if (
+        budget
+        and attempt is not None
+        and type(inputs) is int
+        and type(total) is int
+        and total >= inputs > 0
+    ):
+        # Include thinking tokens as well as visible candidates.
+        await budget.settle(attempt, inputs, total - inputs, 0)
+
+
+def embedding_usage(response: Any, expected: int) -> int | None:
+    items = getattr(response, "embeddings", None) or []
+    if len(items) != expected:
+        return None
+    total = 0
+    for item in items:
+        count = getattr(getattr(item, "statistics", None), "token_count", None)
+        if not isinstance(count, (int, float)) or count <= 0 or int(count) != count:
+            return None
+        total += int(count)
+    return total
 
 
 class GeminiProvider(BaseLLMProvider):
@@ -95,12 +152,14 @@ class GeminiProvider(BaseLLMProvider):
     ) -> LLMResult:
         gemini_messages, config = self._build_request(messages, profile)
 
+        attempt = await reserve_gemini(gemini_messages, config)
         response = await self.client.aio.models.generate_content(
             model=self.model_name,
             contents=cast(types.ContentListUnion, gemini_messages),
             config=config,
         )
 
+        await finish_gemini(attempt, getattr(response, "usage_metadata", None))
         content = response.text
         text = content.strip() if isinstance(content, str) else str(content or "")
 
@@ -119,15 +178,19 @@ class GeminiProvider(BaseLLMProvider):
     ) -> AsyncIterator[str]:
         gemini_messages, config = self._build_request(messages, profile)
 
+        attempt = await reserve_gemini(gemini_messages, config)
+        last_usage = None
         stream = await self.client.aio.models.generate_content_stream(
             model=self.model_name,
             contents=cast(types.ContentListUnion, gemini_messages),
             config=config,
         )
         async for chunk in stream:
+            last_usage = getattr(chunk, "usage_metadata", None) or last_usage
             text = getattr(chunk, "text", None)
             if text:
                 yield text
+        await finish_gemini(attempt, last_usage)
 
     async def generate_stream_with_usage(
         self,
@@ -140,6 +203,8 @@ class GeminiProvider(BaseLLMProvider):
 
         chunks: list[str] = []
         usage = LLMUsage()
+        attempt = await reserve_gemini(gemini_messages, config)
+        last_usage = None
         stream = await self.client.aio.models.generate_content_stream(
             model=self.model_name,
             contents=cast(types.ContentListUnion, gemini_messages),
@@ -148,6 +213,7 @@ class GeminiProvider(BaseLLMProvider):
         async for chunk in stream:
             raw_usage = getattr(chunk, "usage_metadata", None)
             if raw_usage is not None:
+                last_usage = raw_usage
                 usage = _usage_from_gemini_metadata(raw_usage)
 
             text = getattr(chunk, "text", None)
@@ -157,6 +223,7 @@ class GeminiProvider(BaseLLMProvider):
             if on_delta is not None:
                 await on_delta(text)
 
+        await finish_gemini(attempt, last_usage)
         return LLMResult(text="".join(chunks).strip(), usage=usage)
 
     async def _run_gemini_stream(
@@ -175,6 +242,8 @@ class GeminiProvider(BaseLLMProvider):
         function_calls: list[Any] = []
         model_parts: list[types.Part] = []
         usage = LLMUsage()
+        attempt = await reserve_gemini(contents, config)
+        last_usage = None
 
         stream = await self.client.aio.models.generate_content_stream(
             model=self.model_name,
@@ -184,6 +253,7 @@ class GeminiProvider(BaseLLMProvider):
         async for chunk in stream:
             raw_usage = getattr(chunk, "usage_metadata", None)
             if raw_usage is not None:
+                last_usage = raw_usage
                 usage = _usage_from_gemini_metadata(raw_usage)
 
             for candidate in getattr(chunk, "candidates", None) or []:
@@ -200,6 +270,7 @@ class GeminiProvider(BaseLLMProvider):
                         if on_delta is not None:
                             await on_delta(text)
 
+        await finish_gemini(attempt, last_usage)
         return "".join(chunks).strip(), function_calls, model_parts, usage
 
     async def generate_with_tools(
@@ -267,10 +338,13 @@ class GeminiEmbeddings:
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         # google-genai SDK поддерживает пакетную обработку
+        attempt = reserve_embeddings(texts)
         response = self.client.models.embed_content(
             model=self.model,
             contents=cast(types.ContentListUnion, texts),
         )
+        if attempt is not None:
+            finish_embeddings(attempt, embedding_usage(response, len(texts)))
         # response.embeddings — список объектов с полем values
         if not response.embeddings:
             return []
