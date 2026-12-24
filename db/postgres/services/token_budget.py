@@ -3,29 +3,22 @@
 import logging
 from datetime import date
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..models import Settings, TokenAttempt, timestamp
+from ..models import TokenAttempt, timestamp
+from .rate_limits import TOKEN_KEYS, TOKEN_LOCK, read_limits
 
 logger = logging.getLogger(__name__)
 
-DEFAULTS = {
-    "rate_limit_input_tokens_per_day": 400_000,
-    "rate_limit_output_tokens_per_day": 20_000,
-    "rate_limit_embedding_tokens_per_day": 20_000,
-}
 
-
-async def daily_limits(session: AsyncSession) -> tuple[int, ...]:
-    rows = await session.execute(
-        select(Settings.key, Settings.value).where(Settings.key.in_(list(DEFAULTS)))
+async def daily_limits(session: AsyncSession) -> tuple[int, int, int]:
+    limits = await read_limits(session, TOKEN_KEYS)
+    return (
+        limits.input_tokens_per_day,
+        limits.output_tokens_per_day,
+        limits.embedding_tokens_per_day,
     )
-    values = dict(rows.tuples().all())
-    limits = tuple(int(values.get(key, default)) for key, default in DEFAULTS.items())
-    if min(limits) < 1:
-        raise ValueError("Invalid daily token settings")
-    return limits
 
 
 async def daily_usage(
@@ -56,7 +49,7 @@ class TokenLedger:
         async with self.sessions.begin() as session:
             # Separate from chat admission. READ COMMITTED refreshes the snapshot
             # after waiting, including reservations from the other process.
-            await session.execute(text("SELECT pg_advisory_xact_lock(518, 1)"))
+            await session.execute(TOKEN_LOCK)
             day = timestamp().date()
             limits = await daily_limits(session)
             charged = await daily_usage(session, day)
@@ -81,7 +74,7 @@ class TokenLedger:
     ) -> None:
         """Replace the original hold exactly once, even after UTC midnight."""
         async with self.sessions.begin() as session:
-            await session.execute(text("SELECT pg_advisory_xact_lock(518, 1)"))
+            await session.execute(TOKEN_LOCK)
             row = await session.get(TokenAttempt, attempt_id)
             if row is None:
                 raise ValueError("Unknown attempt")

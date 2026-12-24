@@ -3,12 +3,11 @@ from datetime import timedelta
 from enum import StrEnum
 from math import ceil
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.postgres.models import timestamp
 from db.postgres.services.message_log import MessageLogService
-from db.postgres.services.settings import SettingsService
+from db.postgres.services.rate_limits import QUESTION_LOCK, REQUEST_KEYS, read_limits
 
 
 class LimitReason(StrEnum):
@@ -34,10 +33,10 @@ async def reserve_chat_question(
 ) -> int | RateLimitExceeded:
     """Резервирует запрос в транзакции, которую вызывающий завершает до генерации."""
     # Один ключ для всех каналов и пользователей, поскольку системный лимит общий.
-    await session.execute(text("SELECT pg_advisory_xact_lock(491, 1)"))
+    await session.execute(QUESTION_LOCK)
     now = timestamp()
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    settings = await SettingsService(session).get_rate_limit_settings()
+    settings = await read_limits(session, REQUEST_KEYS)
     logs = MessageLogService(session)
     reason = None
     if await logs.count_user_inputs_since(day_start) >= settings.system_requests_per_day:
