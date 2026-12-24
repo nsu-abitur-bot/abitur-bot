@@ -121,6 +121,9 @@ async def test_embedding_timeout_retains_reservation(test_engine):
         with pytest.raises(RuntimeError, match="Cloud.ru"):
             await adapter(["hello"])
     async with sessions() as session:
+        usage = await SettingsService(session).get_rate_limit_usage()
+        assert usage.embedding_tokens.used == 0
+        assert usage.embedding_tokens.reserved == 37
         assert await daily_usage(session, timestamp().date(), confirmed=False) == (
             0,
             0,

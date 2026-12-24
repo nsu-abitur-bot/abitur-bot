@@ -438,6 +438,9 @@ async def test_messenger_and_mini_app_share_daily_limits(
     assert LimitReason.SYSTEM in (await ask_bot(44)).text
     assert generate.await_count == 2
     async with maker() as session:
+        usage = await SettingsService(session).get_rate_limit_usage()
+        assert usage.requests.used == 2
+        assert usage.requests.remaining == 0
         logs = await session.scalars(select(MessageLog).order_by(MessageLog.id))
         assert [log.message_metadata for log in logs] == [
             {"source": channel},

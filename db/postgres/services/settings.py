@@ -1,16 +1,17 @@
-from dataclasses import dataclass
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.postgres.models import Settings
-
-
-@dataclass(frozen=True)
-class RateLimitSettingsValues:
-    system_requests_per_day: int = 50
-    user_requests_per_day: int = 5
-    user_requests_per_minute: int = 2
+from ..models import Settings
+from .rate_limits import (
+    DESCRIPTIONS,
+    LIMIT_KEYS,
+    QUESTION_LOCK,
+    TOKEN_LOCK,
+    RateLimitSettingsValues,
+    RateLimitUsage,
+    read_limits,
+    read_usage,
+)
 
 
 class SettingsService:
@@ -18,46 +19,43 @@ class SettingsService:
         self.session = session
 
     async def get_rate_limit_settings(self) -> RateLimitSettingsValues:
-        settings = await self._get_many(
-            [
-                "rate_limit_system_requests_per_day",
-                "rate_limit_user_requests_per_day",
-                "rate_limit_user_requests_per_minute",
-            ]
-        )
-        defaults = RateLimitSettingsValues()
-        return RateLimitSettingsValues(
-            system_requests_per_day=self._int_value(
-                settings.get("rate_limit_system_requests_per_day"),
-                defaults.system_requests_per_day,
-            ),
-            user_requests_per_day=self._int_value(
-                settings.get("rate_limit_user_requests_per_day"),
-                defaults.user_requests_per_day,
-            ),
-            user_requests_per_minute=self._int_value(
-                settings.get("rate_limit_user_requests_per_minute"),
-                defaults.user_requests_per_minute,
-            ),
-        )
+        return await read_limits(self.session)
+
+    async def get_rate_limit_usage(self) -> RateLimitUsage:
+        return await read_usage(self.session)
 
     async def update_rate_limit_settings(
         self,
         system_requests_per_day: int,
         user_requests_per_day: int,
+        *,
+        user_requests_per_minute: int | None = None,
+        input_tokens_per_day: int | None = None,
+        output_tokens_per_day: int | None = None,
+        embedding_tokens_per_day: int | None = None,
     ) -> RateLimitSettingsValues:
-        await self._upsert(
-            "rate_limit_system_requests_per_day",
-            str(system_requests_per_day),
-            "Количество запросов в день для всей системы",
-        )
-        await self._upsert(
-            "rate_limit_user_requests_per_day",
-            str(user_requests_per_day),
-            "Количество запросов в день для одного пользователя",
-        )
-        await self.session.commit()
-        return await self.get_rate_limit_settings()
+        updates = {
+            "system_requests_per_day": system_requests_per_day,
+            "user_requests_per_day": user_requests_per_day,
+            "user_requests_per_minute": user_requests_per_minute,
+            "input_tokens_per_day": input_tokens_per_day,
+            "output_tokens_per_day": output_tokens_per_day,
+            "embedding_tokens_per_day": embedding_tokens_per_day,
+        }
+        try:
+            # Keep this order for every writer that needs both locks.
+            await self.session.execute(QUESTION_LOCK)
+            await self.session.execute(TOKEN_LOCK)
+            for name, value in updates.items():
+                if value is not None:
+                    await self._upsert(LIMIT_KEYS[name], str(value), DESCRIPTIONS[name])
+            await self.session.flush()
+            settings = await self.get_rate_limit_settings()
+            await self.session.commit()
+            return settings
+        except Exception:
+            await self.session.rollback()
+            raise
 
     async def get_crag_raw(self) -> dict[str, str]:
         """Сырые значения CRAG-настроек из БД (только присутствующие ключи)."""
@@ -149,12 +147,3 @@ class SettingsService:
 
         setting.value = value
         setting.description = description
-
-    @staticmethod
-    def _int_value(setting: Settings | None, default: int) -> int:
-        if setting is None:
-            return default
-        try:
-            return int(setting.value)
-        except ValueError:
-            return default

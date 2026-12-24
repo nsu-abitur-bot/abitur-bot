@@ -1,3 +1,5 @@
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -5,11 +7,18 @@ from api.schemas.crag import CragSettings, CragSettingsUpdate
 from api.schemas.faq import FaqSettings, FaqSettingsUpdate
 from api.schemas.rate_limit import RateLimitSettings, RateLimitSettingsUpdate
 from db.postgres.db import get_async_session
+from db.postgres.services.rate_limits import RateLimitUsage
 from db.postgres.services.settings import SettingsService
 from faq.matcher import get_faq_matcher, load_faq_threshold
 from rag.crag import load_crag_config
 
 router = APIRouter(prefix="/settings", tags=["settings"])
+
+LIMIT_ERRORS: dict[int | str, dict[str, Any]] = {
+    401: {"description": "Требуется авторизация"},
+    403: {"description": "Требуются права администратора"},
+    503: {"description": "Не удалось получить или сохранить данные лимитов"},
+}
 
 
 def get_settings_service(
@@ -21,41 +30,49 @@ def get_settings_service(
 @router.get(
     "/rate-limit",
     response_model=RateLimitSettings,
-    summary="Получить настройки дневных лимитов запросов",
+    summary="Получить лимиты вопросов и токенов",
+    responses=LIMIT_ERRORS,
 )
 async def get_rate_limit_settings(
     service: SettingsService = Depends(get_settings_service),
 ) -> RateLimitSettings:
     try:
         settings = await service.get_rate_limit_settings()
+        return RateLimitSettings.model_validate(settings, from_attributes=True)
     except Exception:
         raise HTTPException(status_code=503, detail="Database unavailable")
-    return RateLimitSettings(
-        system_requests_per_day=settings.system_requests_per_day,
-        user_requests_per_day=settings.user_requests_per_day,
-    )
 
 
 @router.put(
     "/rate-limit",
     response_model=RateLimitSettings,
-    summary="Обновить настройки дневных лимитов запросов",
+    summary="Обновить лимиты вопросов и токенов",
+    responses=LIMIT_ERRORS,
 )
 async def update_rate_limit_settings(
     data: RateLimitSettingsUpdate,
     service: SettingsService = Depends(get_settings_service),
 ) -> RateLimitSettings:
     try:
-        settings = await service.update_rate_limit_settings(
-            system_requests_per_day=data.system_requests_per_day,
-            user_requests_per_day=data.user_requests_per_day,
-        )
+        settings = await service.update_rate_limit_settings(**data)
+        return RateLimitSettings.model_validate(settings, from_attributes=True)
     except Exception:
         raise HTTPException(status_code=503, detail="Database unavailable")
-    return RateLimitSettings(
-        system_requests_per_day=settings.system_requests_per_day,
-        user_requests_per_day=settings.user_requests_per_day,
-    )
+
+
+@router.get(
+    "/rate-limit/usage",
+    summary="Получить общий расход и резервы за текущие сутки UTC",
+    responses=LIMIT_ERRORS,
+)
+async def get_rate_limit_usage(
+    service: SettingsService = Depends(get_settings_service),
+) -> RateLimitUsage:
+    """Вопросы учитываются сразу. Неподтверждённые токены остаются в резерве."""
+    try:
+        return await service.get_rate_limit_usage()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unavailable")
 
 
 def _crag_config_to_schema(cfg) -> CragSettings:

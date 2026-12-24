@@ -1,69 +1,85 @@
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app
 from api.routes.settings import get_settings_service
-from api.schemas.rate_limit import RateLimitSettings
 from rag.crag import CragConfig
 
+LIMITS = "/api/v1/settings/rate-limit"
+DAILY = {"system_requests_per_day": 50, "user_requests_per_day": 5}
+MAXIMUMS = {
+    "system_requests_per_day": 10_000_000,
+    "user_requests_per_day": 100_000,
+    "user_requests_per_minute": 100_000,
+    "input_tokens_per_day": 2**53 - 1,
+    "output_tokens_per_day": 2**53 - 1,
+    "embedding_tokens_per_day": 2**53 - 1,
+}
 
-class TestRateLimitSettings:
-    def setup_method(self):
-        self.client = TestClient(app)
 
-    def teardown_method(self):
-        app.dependency_overrides.pop(get_settings_service, None)
+@pytest.fixture
+def limits_client(monkeypatch):
+    service = AsyncMock()
+    monkeypatch.setitem(app.dependency_overrides, get_settings_service, lambda: service)
+    return TestClient(app), service
 
-    def test_get_rate_limit_settings(self):
-        service = AsyncMock()
-        service.get_rate_limit_settings.return_value = RateLimitSettings(
-            system_requests_per_day=10000,
-            user_requests_per_day=100,
-        )
-        app.dependency_overrides[get_settings_service] = lambda: service
 
-        response = self.client.get("/api/v1/settings/rate-limit")
+@pytest.mark.parametrize("name", MAXIMUMS)
+@pytest.mark.parametrize("value", [None, True, False, "3", 1.0, 1.5, 0, -1])
+def test_invalid_limit(limits_client, name, value):
+    client, service = limits_client
+    response = client.put(LIMITS, json={**DAILY, name: value})
+    assert response.status_code == 422
+    service.update_rate_limit_settings.assert_not_awaited()
 
-        assert response.status_code == 200
-        assert response.json() == {
-            "system_requests_per_day": 10000,
-            "user_requests_per_day": 100,
-        }
-        service.get_rate_limit_settings.assert_awaited_once()
 
-    def test_update_rate_limit_settings(self):
-        service = AsyncMock()
-        service.update_rate_limit_settings.return_value = RateLimitSettings(
-            system_requests_per_day=5000,
-            user_requests_per_day=50,
-        )
-        app.dependency_overrides[get_settings_service] = lambda: service
+def test_limit_schema_and_bounds(limits_client):
+    client, service = limits_client
+    schemas = app.openapi()["components"]["schemas"]
+    update = schemas["RateLimitSettingsUpdate"]
+    assert set(update["required"]) == set(DAILY)
+    assert set(schemas["RateLimitSettings"]["required"]) == set(MAXIMUMS)
+    assert set(update["properties"]) == set(MAXIMUMS)
+    assert set(schemas["RateLimitUsage"]["required"]) == {
+        "date",
+        "as_of",
+        "resets_at",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "embedding_tokens",
+    }
+    for key in DAILY:
+        assert client.put(LIMITS, json={key: 1}).status_code == 422
+    for name, maximum in MAXIMUMS.items():
+        field = update["properties"][name]
+        assert field["type"] == "integer"
+        assert field["minimum"] == 1
+        assert field["maximum"] == maximum
+        assert client.put(LIMITS, json={**DAILY, name: maximum + 1}).status_code == 422
+    service.update_rate_limit_settings.assert_not_awaited()
+    service.update_rate_limit_settings.return_value = MAXIMUMS
+    assert client.put(LIMITS, json=MAXIMUMS).json() == MAXIMUMS
+    service.update_rate_limit_settings.assert_awaited_once_with(**MAXIMUMS)
 
-        response = self.client.put(
-            "/api/v1/settings/rate-limit",
-            json={
-                "system_requests_per_day": 5000,
-                "user_requests_per_day": 50,
-            },
-        )
 
-        assert response.status_code == 200
-        data = response.json()
-        assert data["system_requests_per_day"] == 5000
-        assert data["user_requests_per_day"] == 50
-        service.update_rate_limit_settings.assert_awaited_once()
-
-    def test_update_rate_limit_settings_invalid_value(self):
-        response = self.client.put(
-            "/api/v1/settings/rate-limit",
-            json={
-                "system_requests_per_day": 0,
-                "user_requests_per_day": 100,
-            },
-        )
-
-        assert response.status_code == 422
+def test_rate_limit_outage(limits_client):
+    client, service = limits_client
+    for method in (
+        service.get_rate_limit_settings,
+        service.update_rate_limit_settings,
+        service.get_rate_limit_usage,
+    ):
+        method.side_effect = RuntimeError("internal detail")
+    for response in (
+        client.get(LIMITS),
+        client.put(LIMITS, json=DAILY),
+        client.get(f"{LIMITS}/usage"),
+    ):
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Database unavailable"}
 
 
 class TestCragSettings:
