@@ -140,3 +140,70 @@ def test_recipients_retry_independently(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, "send", lambda token, chat, message: sent.append(chat))
     monitor.run(config, path)
     assert sent == ["first", "second"]
+
+
+def test_local_recovery_cycle(tmp_path, monkeypatch):
+    token = tmp_path / "token"
+    token.write_text("test")
+    path = tmp_path / "state.json"
+    config = {
+        "token_file": str(token),
+        "chat_ids": ["a", "b"],
+        "runbook_url": "docs",
+        "targets": [{"name": "demo", "local_recovery": {"instance": "demo"}}],
+    }
+    lock = tmp_path / "lock"
+    lock.touch()
+    monkeypatch.setattr(monitor, "LOCK", lock)
+    rows = {"api": ("abcd", "start", "TimeoutError", "restart")}
+    monkeypatch.setattr(monitor, "snapshot", lambda settings: rows)
+    monkeypatch.setattr(monitor, "check", lambda target: [])
+    actions, messages = [], []
+    monkeypatch.setattr(monitor.subprocess, "run", lambda cmd, **kw: actions.append(cmd))
+    monkeypatch.setattr(monitor, "send", lambda *args: messages.append(args[-1]))
+    for i in range(7):
+        monkeypatch.setattr(monitor.time, "time", lambda: 10000 + i * 60)
+        if i == 2:
+            rows["redis"] = ("db", "start", "unhealthy", "")
+        if i == 3:
+            del rows["redis"]
+        if i == 6:
+            rows.clear()
+        monitor.run(config, path)
+        assert len(actions) == int(i >= 3)
+    assert actions == [["docker", "restart", "abcd"]]
+    assert "2/3" in messages[0]
+    assert "docker restart api" in messages[2]
+    assert "RESOLVED" in messages[-1] and "6 мин" in messages[-1]
+    assert "TimeoutError" in messages[-1]
+
+
+def test_recheck_before_recovery(tmp_path, monkeypatch):
+    lock = tmp_path / "lock"
+    lock.touch()
+    monkeypatch.setattr(monitor, "LOCK", lock)
+    bad = {"bot": ("cid", "start", "exited", "start")}
+    snapshots = iter([bad, bad, bad, {"bot": ("new", "later", "", "")}])
+    monkeypatch.setattr(monitor, "snapshot", lambda settings: next(snapshots))
+    monkeypatch.setattr(
+        monitor.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected start")
+    )
+    memory = {}
+    for now in (100, 160, 220):
+        status = monitor.recover({}, memory, [], now)
+    assert "изменилось" in status
+
+
+@pytest.mark.parametrize("exit_code,action", [(0, ""), (1, "start")])
+def test_exited_container_policy(monkeypatch, exit_code, action):
+    class Result:
+        stdout = "\n".join(
+            f"{i} "
+            + json.dumps({"Status": "exited", "ExitCode": exit_code, "StartedAt": "time"})
+            for i in range(5)
+        )
+
+    monkeypatch.setattr(monitor.subprocess, "run", lambda *args, **kw: Result())
+    rows = monitor.snapshot({"instance": "test"})
+    assert rows["web"][-1] == action
+    assert rows["redis"][-1] == rows["postgres"][-1] == ""
